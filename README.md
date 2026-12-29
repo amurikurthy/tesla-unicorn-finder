@@ -139,6 +139,8 @@ Fields for `save_found_cars`. Each car needs a `vin`, or the ad's `link` when it
 
 A car seen again needs only its `id` or `link`, and its `price`. One whose ad is over needs only its `id` or `link`, and its `status`.
 
+To take back something saved by mistake, send that field as `null` with the car's `id`, and it goes back to not stated. What you set by hand stays. The answer lists what went under `cleared`, what's yours under `kept`, and what can't be taken back, with the reason, under `not_cleared`.
+
 Fields for `set_want_list`, all optional: `home`, `states_out`, `models`, `years`, `trims`, `performance_cars`, `free_supercharging`, `fsd_bought`, `premium_connectivity`, `computers`, `price`, `price_top_car`, `top_car_miles`, `top_car_trims`, `paint`, `paint_maybe`, `seats`. It replaces the whole list, except that `home` and `states_out` stay when they're left out.
 
 The page also gives the list as JSON, behind the same login: `GET /api/found`.

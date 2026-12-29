@@ -52,6 +52,8 @@ STEPS = ["""
 """]
 
 
+STAYS = {"vin": "only the person can take a VIN off a car", "link": "ad links are kept, so send status gone if the ad is over", "status": "send for sale, sold or gone instead",
+         "found": "send the right day instead", "seen": "send the right day instead"}   # what a car always has once it has it
 HIDDEN = ("vin", "not_links", "status_at")   # kept beside what a person set by hand, and not a fact of their own
 
 
@@ -314,9 +316,9 @@ class Store:
             ids = [r["id"] for r in maybe] + [r["id"] for r in self.db.execute("SELECT * FROM car" + (" WHERE vin IS NULL" if vin else "")).fetchall() if same.compare(new, self._facts(r)) != "no"]
             return ("maybe" if ids else "new"), None, list(dict.fromkeys(ids))[:5]
 
-    def save_found(self, vin, ad, by, cid=None):
-        """Add or update. Only the fields given change, price changes keep their day, every ad link is kept, and nothing set by hand is touched.
-        Returns {id, vin, did, by, kept, maybe, answer}."""
+    def save_found(self, vin, ad, by, cid=None, clear=()):
+        """Add or update. Only the fields given change, the ones in clear go back to not stated, price changes keep their day, every ad link is kept, and nothing set by hand is touched.
+        Returns {id, vin, did, by, kept, cleared, not_cleared, maybe, answer}."""
         with self.lock, self.db:
             if cid:
                 row, how, maybe = self._one("id=?", cid), "id", []
@@ -332,8 +334,18 @@ class Store:
             if not row and self.db.execute("SELECT COUNT(*) FROM car").fetchone()[0] >= 20000:
                 raise Problem("The list of found cars is full.")
             ad, state = {k: v for k, v in ad.items() if k != "status"}, ad.get("status")
+            had = {**shown(old, mine), "vin": row["vin"]} if row else {}
+            if row and state is None and set(clear) - {"vin", "link"} and not any(v is not None for k, v in ad.items() if k != "link"):
+                state = "couldn't check"  # only taking something back says nothing about whether the ad is still up
+            clear = [k for k in clear if had.get(k) is not None or old.get(k) is not None]
+            stuck = {k: STAYS[k] for k in clear if k in STAYS}
+            if how == "details":  # not surely the same car, and another ad's facts aren't this one's to take back
+                stuck = {k: "this car was only recognized by its details, so send its id" for k in clear}
+            elif "why" in clear and {**old, **{k: v for k, v in ad.items() if v is not None}}.get("not_a_match") and "not_a_match" not in clear:
+                stuck["why"] = "a car that's not a match needs a reason"
+            clear = [k for k in clear if k not in stuck]
             here = state in (None, "for sale")  # anything else isn't a sighting: the last day it was seen for sale stays
-            new = {**old, **{k: v for k, v in ad.items() if v is not None}}
+            new = {k: v for k, v in {**old, **{k: v for k, v in ad.items() if v is not None}}.items() if k not in clear}
             new["found"] = min(x for x in (old.get("found"), ad.get("found") or (None if row else today)) if x)
             new["seen"] = max(x for x in (old.get("seen"), ad.get("seen") or (today if here or not row else None)) if x)
             key = same.link_key(ad.get("link"))
@@ -341,7 +353,8 @@ class Store:
             one = next((a for a in ads if same.link_key(a["link"]) == key), None) if key else ads[-1] if ads else None
             if one or key:
                 one = {**(one or {"link": ad["link"], "marketplace": None, "seen": None})}
-                one.update({"link": ad.get("link") or one["link"], "marketplace": ad.get("marketplace") or one["marketplace"], "via": ad.get("seen_on") or one.get("via")})
+                one.update({"link": ad.get("link") or one["link"], "marketplace": ad.get("marketplace") or (None if "marketplace" in clear else one["marketplace"]),
+                            "via": ad.get("seen_on") or (None if "seen_on" in clear else one.get("via"))})
                 if state != "couldn't check":
                     one.update(state=state or "for sale", checked=ad.get("seen") or today, at=now)
                 one["seen"] = max(one.get("seen") or "", new["seen"] if here else "") or None
@@ -366,7 +379,8 @@ class Store:
             kept = [k for k, v in ad.items() if v is not None and k != "link" and k in mine and mine[k] != v]
             kept += ["status"] * bool("status" in mine and state in ("for sale", "sold", "gone") and state != mine["status"])
             kept += ["vin"] * bool(vin and vin != keep) + ["link"] * bool(key and key in mine.get("not_links", []))
-            return {"id": cid, "vin": keep, "did": "updated" if row else "added", "by": how, "kept": kept, "maybe": self.maybe(cid), "answer": self._one("id=?", cid)["answer"]}
+            kept += [k for k in clear if mine.get(k) is not None]
+            return {"id": cid, "vin": keep, "did": "updated" if row else "added", "by": how, "kept": kept, "cleared": [k for k in clear if k not in kept], "not_cleared": stuck, "maybe": self.maybe(cid), "answer": self._one("id=?", cid)["answer"]}
 
     def _flag(self, cid):
         """Note which other cars this one could be. Two cars with VINs of their own never are."""

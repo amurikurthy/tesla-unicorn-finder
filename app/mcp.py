@@ -3,7 +3,7 @@ import json
 from datetime import datetime, timezone
 
 import wants
-from store import Problem
+from store import STAYS, Problem
 from vin import clean
 
 VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
@@ -33,6 +33,10 @@ CAR = {"type": "object", "properties": {
     "call": {"type": "string", "enum": ["look it up", "skip it"], "description": "Your own opinion on whether the person should look into this car, for instance by checking its VIN for free Supercharging and FSD, which costs them on most sites"},
     "why": D("The reason for your call, in a sentence or two: what already matches, what doesn't, what only a VIN check can settle. Needed with not_a_match"),
     "not_a_match": {"type": "boolean", "description": "true for a car that isn't worth checking out. It goes to the bottom of the list. false brings it back, for instance after a price drop"}}}
+for _k, _p in CAR["properties"].items():
+    if _k != "id" and _k not in STAYS:  # null takes a fact back
+        _t = _p["type"] if isinstance(_p["type"], list) else [_p["type"]]
+        CAR["properties"][_k] = {**_p, "type": [*_t, "null"], **({"enum": [*_p["enum"], None]} if "enum" in _p else {})}
 RULE = lambda what: {"type": "boolean", "description": f"true when {what} is a must"}
 ONE = lambda xs, d: {"type": "array", "items": {"type": "string", "enum": xs}, "description": d}
 MOST = lambda t: {"type": "integer", "description": t}
@@ -47,8 +51,8 @@ WANT = dict(
     paint=ONE(wants.COLORS["paint"], "Paint they want"), paint_maybe=ONE(wants.COLORS["paint"], "Paint they'd take at the right price"), seats=ONE(wants.COLORS["seats"], "Seat colors to take"))
 TOOLS = [
     ("save_found_cars", "Save up to 50 cars found in ads to the shared database, or update them. Each needs its VIN, or the ad's link when the ad doesn't show one. "
-     "Leave out anything the ad doesn't say, and never guess. The same VIN or link again updates that car and keeps old prices with their dates. Without a VIN, a car whose details clearly fit one on the list updates that one. "
-     "The answer's cars say for each what happened, under result, which fields the person set by hand and stay theirs, under kept, and which cars it could be the same as, under maybe_same_as. "
+     "Leave out anything the ad doesn't say, and never guess. To take back something saved by mistake, send that field as null with the car's id: it goes back to not stated. Never send null just because an ad doesn't mention something, since that erases what's known. The same VIN or link again updates that car and keeps old prices with their dates. Without a VIN, a car whose details clearly fit one on the list updates that one. "
+     "The answer's cars say for each what happened, under result, which fields the person set by hand and stay theirs, under kept, which ones null took back, under cleared, or couldn't and why, under not_cleared, and which cars it could be the same as, under maybe_same_as. "
      "A car seen again needs only its id or link, and its price. One whose ad is over needs only its id or link, and its status. The day is noted by itself, and gone cars stay on the list. "
      "Whether the person is interested, and their own notes, are theirs alone and can't be set here.",
      {**S(cars={"type": "array", "items": CAR, "minItems": 1, "maxItems": 50}), "required": ["cars"]}, False),
@@ -120,7 +124,7 @@ class Connector:
                 out[r["did"]].append(r["vin"] or f"car {r['id']}")
                 if r["problem"]:
                     out["flagged"].append({"vin": r["vin"], "problem": r["problem"]})
-                more = {"known_by": r["by"], "kept": r["kept"], "maybe_same_as": r["maybe"], "answer": r["answer"]}
+                more = {"known_by": r["by"], "kept": r["kept"], "cleared": r["cleared"], "not_cleared": r["not_cleared"], "maybe_same_as": r["maybe"], "answer": r["answer"]}
                 out["cars"].append({"id": r["id"], "vin": r["vin"], "result": r["did"], **{k: v for k, v in more.items() if v}})
             except Problem as e:
                 c = c if isinstance(c, dict) else {}

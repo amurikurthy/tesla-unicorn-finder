@@ -335,6 +335,35 @@ class ByHand(Case):
         with self.assertRaises(S.Problem):
             sv.store.note(99, "x")
 
+    def test_taking_a_fact_back(self):
+        sv = self.service()
+        facts = {"year": 2016, "model": "Model S", "trim": "75D", "paint": "blue", "interior": "black", "options": "Sunroof", "autopilot": "FSD", "fsd": True, "free_supercharging": False, "premium_connectivity": False,
+                 "computer": "HW3", "mcu": "MCU2", "screen_checked": True, "title_status": "clean", "accidents": "none", "miles": 90000, "price": 20000, "seller": "Sam", "location": "Denver, CO", "marketplace": "eBay",
+                 "seen_on": "Copies", "note": "Nice", "call": "skip it", "why": "Pays per use", "not_a_match": True, "vin_from": "photo"}
+        link = "https://example.com/1"
+        cid = sv.save_found({"vin": GOOD, "link": link, "seen": "2026-12-01", **facts}, "x")["id"]
+        sv.save_found({"id": cid, "status": "gone"}, "x")
+        sv.edit(cid, {"paint": "gray"}), sv.store.answer(cid, "yes"), sv.store.note(cid, "Call")
+        r = sv.save_found({"id": cid, "free_supercharging": None}, "x")
+        c = sv.found()[0]
+        self.assertEqual((r["cleared"], r["kept"], r["not_cleared"], c["ad"].get("free_supercharging"), c["ad"]["premium_connectivity"]), (["free_supercharging"], [], {}, None, False))
+        self.assertEqual((c["ad"]["status"], c["ad"]["seen"], c["answer"], c["memo"]), ("gone", "2026-12-01", "yes", "Call"))  # it isn't a sighting
+        self.assertEqual(sv.save_found({"id": cid, "free_supercharging": None}, "x")["cleared"], [])
+        r = sv.save_found({"id": cid, "why": None, "vin": None, "link": None, "status": None, "found": None, "seen": None}, "x")
+        self.assertEqual((r["cleared"], sorted(r["not_cleared"]), sv.found()[0]["ad"]["status"]), ([], ["found", "link", "seen", "status", "vin", "why"], "gone"))
+        r = sv.save_found({"id": cid, **{k: None for k in facts}}, "x")  # everything that can be unknown
+        c = sv.found()[0]
+        self.assertEqual((sorted(r["cleared"]), r["kept"], r["not_cleared"]), (sorted(set(facts) - {"paint", "free_supercharging"}), ["paint"], {}))
+        self.assertEqual({k for k in facts if c["ad"].get(k) is not None}, {"paint"})
+        self.assertEqual((c["ad"]["paint"], c["vin"], [(a["link"], a["marketplace"], a["via"]) for a in c["ad"]["ads"]]), ("gray", GOOD, [(link, None, None)]))
+        r = sv.save_found({"id": cid, "price": 19000, "fsd": None, "vin": None}, "x")  # with news, it is a sighting
+        self.assertEqual((r["cleared"], sv.found()[0]["ad"]["price"], sv.found()[0]["ad"]["status"]), ([], 19000, "for sale"))
+        self.assertEqual(sv.save_found({"vin": PLAIN, "fsd": None}, "x")["did"], "added")
+        # a car only recognized by its details keeps what another ad said
+        a = sv.save_found({**NoVin.CAR, "fsd": True}, "x")["id"]
+        r = sv.save_found({**NoVin.CAR, "link": "https://example.com/other/5", "fsd": None}, "x")
+        self.assertEqual((r["id"], r["by"], list(r["not_cleared"]), sv.found(cid=a)[0]["ad"]["fsd"]), (a, "details", ["fsd"], True))
+
     def test_status(self):
         sv = self.service()
         cid = sv.save_found({"vin": GOOD, "price": 9000, "link": "https://example.com/1", "seen": "2026-12-01"}, "x")["id"]
@@ -778,6 +807,16 @@ class Site(Case):
         self.assertEqual(self.tool("set_want_list", **WANT)["saved"], WANT)
         self.assertEqual(self.tool("save_found_cars", cars=[{"vin": GOOD}])["added"], [GOOD])
         self.assertNotIn("preferences", self.config())
+
+    def test_claude_takes_a_fact_back(self):
+        self.let_in()
+        self.save(fsd=False, free_supercharging=False)
+        got = self.tool("save_found_cars", cars=[{"id": 1, "fsd": None, "vin": None}])["cars"][0]
+        self.assertEqual((got["cleared"], list(got["not_cleared"])), (["fsd"], ["vin"]))
+        self.assertNotIn("fsd", self.tool("list_found_cars", id=1)["cars"][0]["ad"])
+        props = next(t for t in self.rpc("tools/list")[1]["result"]["tools"] if t["name"] == "save_found_cars")["inputSchema"]["properties"]["cars"]["items"]["properties"]
+        self.assertEqual({k for k, p in props.items() if "null" not in p["type"]}, {"id", "vin", "link", "found", "seen", "status"})
+        self.assertIn(None, props["call"]["enum"])
 
     def test_forms_from_elsewhere_are_refused(self):
         self.save()

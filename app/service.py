@@ -15,6 +15,7 @@ class Service:
         """Accepts a plain entry, or a listing as the VIN collector writes it. Returns what the store says, with any problem with the VIN."""
         if not isinstance(item, dict):
             raise Problem("Each car has to be an object.")
+        empty = [k for k in FIELDS if k in item and item[k] in (None, "", [])]  # taken back, or never known
         item = {**item, "link": item.get("link") or item.get("url"), "paint": item.get("paint") or item.get("exterior"),
                 "note": item.get("note") or item.get("listing_text"),
                 "location": item.get("location") or ", ".join(str(item[k]) for k in ("city", "state") if item.get(k))}
@@ -27,7 +28,8 @@ class Service:
             raise Problem("A car needs a VIN, or the ad's link when the ad doesn't show one.")
         if ad["not_a_match"] and not ad["why"]:
             raise Problem("Say why it's not a match.")
-        return {**self.store.save_found(vin, ad, by, cid), "problem": vin_problem(vin)}
+        clear = [k for k in empty if (vin if k == "vin" else ad[k]) is None]
+        return {**self.store.save_found(vin, ad, by, cid, clear), "problem": vin_problem(vin)}
 
     def check(self, item):
         """Is this ad's car on the list? A short answer, from a VIN, a link or the few details a search result shows."""
