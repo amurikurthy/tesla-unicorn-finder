@@ -156,6 +156,8 @@ class Web(Base):
                 return self.send(200, {"cars": svc.cars()})
             if path == "/api/found":
                 return self.send(200, {"cars": svc.found(dismissed=q.get("dismissed") == "1", person=who["id"])})
+            if path.startswith("/api/raw/"):
+                return self.send(200, svc.raw(clean(path[9:])))
             if path.startswith("/api/cars/"):
                 rep = svc.saved(clean(path[10:]))
                 return self.send(200, rep) if rep else self.send(404, {"error": "This car hasn't been looked up yet."})
@@ -171,12 +173,17 @@ class Web(Base):
             return self.html(200, P.looked_up(me, svc.cars(), svc.store.want(who["id"]), **kw))
         if path == "/preferences":
             return self.html(200, P.preferences(me, svc.store.want(who["id"]), svc.store.want_from(who["id"]), **kw))
+        if path == "/answers":
+            return self.html(200, P.answers(me, svc.store.answers(who["id"]), svc.unknowns(), **kw))
+        if path.startswith("/raw/"):
+            vin = svc.free_vin(path[5:])
+            return self.html(200, P.raw(me, svc.raw(vin), svc.saved(vin)["title"], **kw))
         if path == "/accounts":
             return self.html(200, P.accounts(me, svc.store.accounts(), svc.store.connector(), time.strftime("%B %Y", time.strptime(month(), "%Y-%m")), svc.store.settings()["stop_at_cents"], **kw))
         if path.startswith("/car/"):
             vin = svc.free_vin(path[5:])
             rep, ad = svc.saved(vin), (svc.found(vin, person=who["id"]) or [None])[0]
-            return self.html(200, P.car(me, vin, rep, svc.free_facts(vin), ad, svc.check_out(vin, rep, who["id"]), svc.store.want(who["id"]), **kw))
+            return self.html(200, P.car(me, vin, rep, svc.free_facts(vin), ad, svc.check_out(vin, rep, who["id"]), svc.store.want(who["id"]), svc.raw(vin)["unknown"] if rep else None, **kw))
         return self.html(404, P.page("Not found", '<div class="empty"><h1>There\'s no page here</h1></div>', me, **kw))
 
     def do_POST(self):

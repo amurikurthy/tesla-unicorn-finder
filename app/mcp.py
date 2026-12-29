@@ -43,6 +43,9 @@ TOOLS = [
      {**S(cars={"type": "array", "items": CAR, "minItems": 1, "maxItems": 50}), "required": ["cars"]}, False),
     ("list_found_cars", "Cars found in ads, best match first, with how each measures up against the person's want list (also returned), its straight-line distance from home, and Tesla's record compared against the ad for any that were looked up. Free.",
      S(dismissed=BOOL, not_looked_up={"type": "boolean", "description": "Only cars whose Tesla record hasn't been pulled"}, vin=STR), True),
+    ("raw_answers", "What Tesla really sent, for debugging. With a vin: that car's saved answer and the option codes and fields this site doesn't recognize in it. Without one: "
+     "the person's last answers, errors included, and everything unrecognized over all saved cars. Free, and never calls Tesla.",
+     S(vin=STR, limit={"type": "integer", "minimum": 1, "maximum": 50, "description": "How many of the last answers, 10 if left out"}, errors_only=BOOL), True),
 ]
 
 
@@ -168,6 +171,19 @@ class Connector:
         if not_looked_up is True:
             cars = [c for c in cars if not c["result"]]
         return {"count": len(cars), "want_list": self.svc.store.want(person), "cars": [{**c, "added": _day(c["added"]), "looked_up": c["looked_up"] and _day(c["looked_up"])} for c in cars[:200]]}
+
+    def raw_answers(self, person, vin=None, limit=10, errors_only=False):
+        limit = max(1, min(limit, 50)) if isinstance(limit, int) and not isinstance(limit, bool) else 10
+        out, vin = {}, clean(vin) if vin else None
+        if vin and self.svc.store.car(vin):
+            r = self.svc.raw(vin)
+            out["car"] = {"vin": vin, "saved": _day(r["at"]), "answer": r["body"], "not_recognized": r["unknown"], "only_known_fields": not r["whole"]}
+        rows = [a for a in self.svc.store.answers(person, vin) if errors_only is not True or a["said"] != "Saved."][:limit]
+        out["last_answers"] = [{"at": datetime.fromtimestamp(a["at"], timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "account": a["account"], "vin": a["vin"], "step": a["step"], "status": a["status"],
+                                "site_said": a["said"], **({} if vin and a["said"] == "Saved." else {"answer": a["body"]})} for a in rows]
+        if not vin:
+            out["not_recognized"] = self.svc.unknowns()
+        return out
 
 
 def _day(ts):

@@ -204,7 +204,7 @@ def code_tone(code, want):
     return ""
 
 
-def car(me, vin, rep, free, ad, match, want, **kw):
+def car(me, vin, rep, free, ad, match, want, odd=None, **kw):
     d = free["decoded"]
     title = rep["title"] if rep else (ad["title"] if ad else f"{d['year'] or ''} {d['model']}".strip())
     out = f'<p class="back"><a href="/">Found cars</a></p><div class="head"><h1>{e(title)}</h1><p class="vin">{e(vin)}</p></div>{f"<p class=act>{_links(ad['ad'])}</p>" if ad and _links(ad["ad"]) else ""}'
@@ -242,7 +242,7 @@ def car(me, vin, rep, free, ad, match, want, **kw):
     fed = [["Built in", d["plant"] or d["country"]], ["Serial", d["serial"]]] + (free["build"] or [])
     out += "<section><h2>Federal build record</h2>" + ("" if free["build"] else "<p>It couldn't be loaded just now.</p>") + '<dl class="facts">' + "".join(f"<div><dt>{e(k)}</dt><dd>{e(v)}</dd></div>" for k, v in fed) + "</dl></section>"
     if rep:
-        out += f'<section class="end"><p>Looked up {day(rep["looked_up"])} by {e(rep["by"])}. Opening it again is free.</p>{picker(me, vin, fresh=True)}</section>'
+        out += f'<section class="end"><p>Looked up {day(rep["looked_up"])} by {e(rep["by"])}. Opening it again is free.</p><p class="act"><a class="button open" href="/raw/{e(vin)}">Raw answer from Tesla</a></p>{f"<p class=hint>{e(_odd(odd))}</p>" if _odd(odd) else ""}{picker(me, vin, fresh=True)}</section>'
     return page(title, out, me, "", **kw)
 
 
@@ -269,7 +269,7 @@ def accounts(me, everyone, connector, month, stop, **kw):
     else:
         claude = f'<p>Off. Turning it on lets Claude save found cars, read the lists and look up VINs with your accounts only.</p><form method="post" action="/connector" class="row">{hid}<button name="do" value="on">Let Claude use my accounts</button></form>'
     return page("Accounts", f"""<div class="head"><h1>Accounts</h1></div><section><h2>Yours</h2>{mine or "<p>None yet. Add your own Tesla developer app below.</p>"}
-<p class="hint">Credit is an estimate for {e(month)}. Tesla doesn't share the real balance, so correct it here if the same app is used elsewhere.</p></section>
+<p class="hint">Credit is an estimate for {e(month)}. Tesla doesn't share the real balance, so correct it here if the same app is used elsewhere.</p><p><a href="/answers">Tesla's last answers to you</a>, errors included.</p></section>
 <section><h2>Add your Tesla app</h2><form method="post" action="/accounts/add" class="stack" autocomplete="off">{hid}<label>Name <input name="name" maxlength="40" placeholder="Main" required></label>
 <label>Client ID <input name="client_id" maxlength="200" required autocomplete="off" spellcheck="false"></label><label>Client secret <input name="client_secret" type="password" maxlength="400" required autocomplete="new-password"></label>
 <button>Add it</button><p class="hint">Only add an app from your own Tesla account. Tesla's agreement doesn't allow sharing keys. Yours is locked before it's saved, is never shown again, and nobody else here can use it.</p></form></section>
@@ -308,3 +308,42 @@ def preferences(me, want, source, **kw):
 <label class="field">States to leave out <input name="states_out" maxlength="80" value="{e(", ".join(map(str, want.get("states_out") or [])))}" placeholder="AK, HI"></label></section>
 <p class="save"><button>Save preferences</button></p></form>"""
     return page("Preferences", body, me, "/preferences", **kw)
+
+
+def _odd(u):
+    """One line on what the site didn't recognize."""
+    if not u or not (u["codes"] or u["fields"]):
+        return ""
+    n = lambda k, word: f"{len(u[k])} {word}{'' if len(u[k]) == 1 else 's'}"
+    return "This site didn't recognize " + " and ".join(n(k, w) for k, w in (("codes", "option code"), ("fields", "field")) if u[k]) + " in it."
+
+
+def _pre(body, id_):
+    import json
+    text = body if isinstance(body, str) else json.dumps(body, indent=2, ensure_ascii=False)
+    return f'<p class="act"><button type="button" data-copy="{id_}">Copy</button></p><pre id="{id_}" tabindex="0">{e(text)}</pre>'
+
+
+def raw(me, r, title, **kw):
+    u = r["unknown"]
+    odd = ""
+    if _odd(u):
+        odd = "<section><h2>" + icon("unk") + " Not recognized</h2><p>" + e(_odd(u)) + '</p><dl class="facts">' + "".join(f'<div><dt>Code</dt><dd><code>{e(c["code"])}</code> {e(c["name"] or "Tesla gives no name")}</dd></div>' for c in u["codes"]) + \
+            "".join(f"<div><dt>Field</dt><dd><code>{e(f)}</code></dd></div>" for f in u["fields"]) + "</dl></section>"
+    old = "" if r["whole"] else " It was saved by an older version, which kept only the fields it knew."
+    return page("Raw answer", f"""<p class="back"><a href="/car/{e(r["vin"])}">Back to the car</a></p><div class="head"><h1>Raw answer</h1><p class="vin">{e(r["vin"])}</p></div>
+<p class="hint">{e(title)}. What Tesla sent on {day(r["at"])}, as it came. Viewing it is free. Anything that could be a key or about a person is taken out before it's saved.{old}</p>{odd}
+<section><h2>Tesla's answer</h2>{_pre(r["body"], "raw")}</section>""", me, "", **kw)
+
+
+def answers(me, rows, u, **kw):
+    look = lambda a: "good" if a["status"] == 200 and a["said"] == "Saved." else "warn"
+    out = "".join(f"""<article class="car {"good" if look(a) == "good" else "near"}"><div class="top"><div><h2>{icon(look(a))} {"Sign-in" if a["step"] == "sign-in" else "Lookup"}: {e(a["status"] or "no answer")}</h2>
+<p class="vin">{e(a["vin"] or "No car, adding an account")}</p></div><p class="hint">{datetime.fromtimestamp(a["at"]).strftime("%b %-d, %-I:%M %p")}<br>{e(a["account"])}</p></div><p>{e(a["said"])}</p><details><summary>What Tesla sent</summary>{_pre(a["body"], f"a{n}")}</details></article>""" for n, a in enumerate(rows))
+    odd = ""
+    if u["codes"] or u["fields"]:
+        odd = f'<section><h2>{icon("unk")} Not recognized so far</h2><p class="hint">Over every saved car. This is what a fix would start from.</p><dl class="facts">' + "".join(
+            f'<div><dt>{e(c["code"])}</dt><dd>{e(c["name"] or "Tesla gives no name")}<small>{c["cars"]} car{"" if c["cars"] == 1 else "s"}</small></dd></div>' for c in u["codes"][:100]) + "".join(
+            f'<div><dt>Field</dt><dd><code>{e(f["field"])}</code><small>{f["cars"]} car{"" if f["cars"] == 1 else "s"}</small></dd></div>' for f in u["fields"][:100]) + "</dl></section>"
+    return page("Tesla's answers", f"""<p class="back"><a href="/accounts">Accounts</a></p><div class="head"><h1>Tesla's last answers</h1></div>
+<p class="hint">The last 100 to your own lookups and accounts, errors included. Only you see these. Keys and tokens are never kept.</p>{odd}{out or '<div class="empty"><h2>Nothing yet</h2><p>The first lookup shows up here.</p></div>'}""", me, "", **kw)

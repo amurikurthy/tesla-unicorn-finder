@@ -1,10 +1,12 @@
 """What the page and Claude can both do. Every rule about money and ownership is enforced here."""
 import re
+import sqlite3
 import threading
 from datetime import datetime
 
 import match as M
 import nhtsa
+import raw
 import report as R
 import vin as V
 from store import Problem
@@ -49,14 +51,49 @@ class Service:
             client_id, secret = self.store.keys(person, account_id)
             name = next(a["name"] for a in mine if a["id"] == account_id)
             row = self.store.reserve(person, account_id, vin)
+            got = []
             try:
-                rec = self.tesla.specs(account_id, client_id, secret, vin)
+                rec = self.tesla.specs(account_id, client_id, secret, vin, lambda *a: got.append(a))
             except TeslaError as e:
                 if e.kind != "unclear":
                     self.store.refund(row)
+                self._keep(person, name, vin, got, (client_id, secret), str(e))
                 raise Problem(str(e))
             self.store.save_car(vin, R.tidy(rec), person, name)
+            self._keep(person, name, vin, got, (client_id, secret), "Saved.")
             return self.saved(vin), True
+
+    def _keep(self, person, account, vin, got, secrets, said):
+        """Tesla's answers, cleaned and kept for debugging. A problem here never costs anyone a lookup."""
+        try:
+            token = self.tesla.tokens_seen()
+            rows = [(step, status, raw.pack(raw.clean(body, (*secrets, *token)))) for step, status, body in got]
+            if said == "Saved." and rows:
+                self.store.save_raw(vin, rows[-1][2])
+            self.store.save_answers(person, account, vin, rows, said)
+        except (sqlite3.Error, ValueError, TypeError, RecursionError) as e:
+            print(f"Tesla's answer couldn't be kept: {type(e).__name__}", flush=True)
+
+    def raw(self, vin):
+        """Tesla's saved answer for a car, with what this site doesn't recognize in it. Free."""
+        car = self.store.car(vin)
+        if not car:
+            raise Problem("This car hasn't been looked up yet, so there's no answer to show.")
+        kept = self.store.raw(vin)
+        body = kept[0]["body"] if kept else car["record"]
+        return {"vin": vin, "at": kept[0]["at"] if kept else car["at"], "whole": bool(kept), "body": body, "unknown": raw.unknown(body)}
+
+    def unknowns(self):
+        """Everything this site didn't recognize, over all saved answers."""
+        codes, fields = {}, {}
+        for r in self.store.raw():
+            u = raw.unknown(r["body"])
+            for c in u["codes"]:
+                k = codes.setdefault(c["code"], {"code": c["code"], "name": c["name"], "cars": 0})
+                k["cars"], k["name"] = k["cars"] + 1, k["name"] or c["name"]
+            for f in u["fields"]:
+                fields[f] = fields.get(f, 0) + 1
+        return {"codes": sorted(codes.values(), key=lambda c: -c["cars"]), "fields": [{"field": f, "cars": n} for f, n in sorted(fields.items(), key=lambda x: -x[1])]}
 
     def cars(self):
         return [{**R.short(c["vin"], c["record"]), "looked_up": c["at"], "by": c["by"]} for c in self.store.cars()]
@@ -74,9 +111,11 @@ class Service:
         client_id, secret = client_id.strip(), secret.strip()
         if not (8 <= len(client_id) <= 200 and 8 <= len(secret) <= 400) or re.search(r"\s", client_id + secret):
             raise Problem("Paste the client ID and the client secret from your own Tesla app.")
+        got = []
         try:
-            self.tesla.token("new", client_id, secret, fresh=True)  # a sign-in only, which Tesla doesn't charge for
+            self.tesla.token("new", client_id, secret, fresh=True, note=lambda *a: got.append(a))  # a sign-in only, which Tesla doesn't charge for
         except TeslaError as e:
+            self._keep(person, name.strip()[:40], None, got, (client_id, secret), str(e))
             raise Problem(str(e) + " The account wasn't added.")
         finally:
             self.tesla.forget("new")

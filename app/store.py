@@ -13,6 +13,7 @@ from cryptography.fernet import Fernet, InvalidToken
 
 CREDIT = 1000        # Tesla's monthly discount per account, in cents
 PRICE = 10           # one specs lookup, in cents
+ANSWERS = 100        # Tesla's last answers kept for each person
 HERE = os.path.dirname(os.path.abspath(__file__))
 OURS = ("connector", "people", "accounts", "preferences")   # the only parts of the config file the site itself writes
 
@@ -25,6 +26,10 @@ STEPS = ["""
     CREATE TABLE facts(key TEXT PRIMARY KEY, body TEXT, at REAL);
     CREATE TABLE found(vin TEXT PRIMARY KEY, ad TEXT NOT NULL, added_by TEXT, added REAL, updated REAL, dismissed INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE prices(vin TEXT, day TEXT, price INTEGER, PRIMARY KEY(vin, day));
+""", """
+    CREATE TABLE raw(vin TEXT PRIMARY KEY, body TEXT NOT NULL, at REAL NOT NULL);
+    CREATE TABLE answers(id INTEGER PRIMARY KEY, at REAL NOT NULL, person TEXT, account TEXT, vin TEXT, step TEXT, status INTEGER, body TEXT, said TEXT);
+    CREATE INDEX answers_by ON answers(person, id);
 """]
 
 
@@ -309,6 +314,30 @@ class Store:
             self.db.execute("INSERT OR REPLACE INTO cars(vin,record,at,person,account) VALUES(?,?,?,?,?)",
                             (vin, json.dumps(record), time.time(), person, account))
             self.db.commit()
+
+    # -- Tesla's answers as they came, already cleaned
+    def save_raw(self, vin, body):
+        with self.lock:
+            self.db.execute("INSERT OR REPLACE INTO raw VALUES(?,?,?)", (vin, body, time.time()))
+            self.db.commit()
+
+    def raw(self, vin=None):
+        with self.lock:
+            rows = self.db.execute("SELECT * FROM raw" + (" WHERE vin=?" if vin else ""), (vin,) if vin else ()).fetchall()
+        return [{"vin": r["vin"], "body": json.loads(r["body"]), "at": r["at"]} for r in rows]
+
+    def save_answers(self, person, account, vin, rows, said):
+        with self.lock:
+            self.db.executemany("INSERT INTO answers(at,person,account,vin,step,status,body,said) VALUES(?,?,?,?,?,?,?,?)",
+                                [(time.time(), person, account, vin, step, status, body, said) for step, status, body in rows])
+            self.db.execute("DELETE FROM answers WHERE person=? AND id NOT IN (SELECT id FROM answers WHERE person=? ORDER BY id DESC LIMIT ?)", (person, person, ANSWERS))
+            self.db.commit()
+
+    def answers(self, person, vin=None, limit=ANSWERS):
+        """Only this person's own, since an error can say something about their account."""
+        with self.lock:
+            rows = self.db.execute("SELECT * FROM answers WHERE person=? AND (? IS NULL OR vin=?) ORDER BY id DESC LIMIT ?", (person, vin, vin, limit)).fetchall()
+        return [{"at": r["at"], "account": r["account"], "vin": r["vin"], "step": r["step"], "status": r["status"], "body": json.loads(r["body"]), "said": r["said"]} for r in rows]
 
     def fact(self, key, max_age, make):
         """A free public answer, kept so the same thing isn't asked again. None when it can't be had."""

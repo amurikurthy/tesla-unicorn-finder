@@ -133,11 +133,19 @@ There's no file to edit. The site keeps accounts and preferences in `config/conf
 | `look_up_vins` | Up to 20 VINs. Saved ones are free, and nothing is spent unless `use_credit` is true. |
 | `list_cars` | Every car looked up so far. Free. |
 | `credit_left` | Estimated credit on each of your accounts. Free. |
+| `raw_answers` | What Tesla really sent for a car, your last answers with errors, and what the site didn't recognize. Free. |
 
 Fields for `save_found_cars`. Only `vin` is required, and anything the ad doesn't say should be left out:
 `vin`, `vin_from`, `year`, `model`, `trim`, `paint`, `interior`, `options`, `autopilot`, `fsd`, `free_supercharging`, `premium_connectivity`, `computer`, `mcu`, `title_status`, `accidents`, `miles`, `price`, `seller`, `location` ("City, ST"), `marketplace`, `link`, `found`, `seen`, `note`, `call` ("look it up" or "skip it"), `why`, `not_a_match` (true needs a `why`, and puts the car at the bottom), `dismissed`.
 
-The page has a JSON API behind the same login: `GET /api/me`, `GET /api/cars`, `GET /api/cars/{vin}`, `GET /api/found`, and `POST /api/lookup` with `{"vin": "...", "account": "..."}`.
+The page has a JSON API behind the same login: `GET /api/me`, `GET /api/cars`, `GET /api/cars/{vin}`, `GET /api/found`, `GET /api/raw/{vin}`, and `POST /api/lookup` with `{"vin": "...", "account": "..."}`.
+
+## When something looks off
+
+- **Raw answer**, at the bottom of a looked-up car, shows what Tesla sent, with a copy button. It also lists the option codes and fields this site has no meaning for.
+- **Tesla's last answers**, under Accounts, keeps the last 100 to you, errors included. Only you see those.
+
+Viewing either is free. Keys, tokens and anything that looks like it's about a person are taken out before saving, and everything stays in your `data` folder. An answer holds the car's full VIN, so take that out before you post one anywhere.
 
 ## Good to know
 

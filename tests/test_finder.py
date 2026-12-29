@@ -15,6 +15,7 @@ from fakes import EARLY, GOOD, LATE, PLAIN, RECORDS, SUV, THREE, WANT, Fake
 import codes
 import main
 import match as M
+import raw
 import report as R
 import store as S
 import vin as V
@@ -311,6 +312,61 @@ class Wants(Case):
         self.assertEqual(level({"paint_maybe": ["black"]}, {"paint": "Black"})["paint"], "maybe")
 
 
+class Raw(Case):
+    def test_cleaning(self):
+        got = raw.clean({"response": {"vin": GOOD, "seatsName": "Black", "cityStreets": True, "fullSelfDriving": "x", "driverAssist": 1, "ownerName": "Pat", "owner": {"a": 1}, "city": "Reno", "vehicleName": "Zippy",
+                                      "equipmentPrice": [{"code": "$SC01", "name": "Free"}]}, "error": "Bearer abcdefghijklm and my-secret-1 and eyJhbGciOiJIUzI1NiJ9.eyJzdWIi.sig, pat@example.com",
+                         "access_token": "t", "clientSecret": "s"}, ("my-secret-1",))
+        r = got["response"]
+        self.assertEqual((r["seatsName"], r["cityStreets"], r["fullSelfDriving"], r["driverAssist"], r["equipmentPrice"]), ("Black", True, "x", 1, [{"code": "$SC01", "name": "Free"}]))
+        for k in ("ownerName", "owner", "city", "vehicleName"):
+            self.assertIn("about a person", r[k])
+        text = json.dumps(got)
+        for gone in ("Pat", "my-secret-1", "eyJ", "abcdefghijklm", "pat@", '"t"', '"s"'):
+            self.assertNotIn(gone, text)
+
+    def test_raw_answer_and_what_is_unknown(self):
+        sv, a, _ = self.ready()
+        with self.assertRaisesRegex(S.Problem, "hasn't been looked up"):
+            sv.raw(GOOD)
+        sv.lookup(ANN, GOOD, a)
+        r = sv.raw(GOOD)
+        self.assertEqual((r["whole"], r["unknown"]["codes"], r["unknown"]["fields"]), (True, [{"code": "ZZ99", "name": None}], ["ownerName"]))
+        self.assertEqual(r["body"]["response"]["batterySoH"], "93%")
+        self.assertEqual((sv.unknowns()["codes"][0]["cars"], self.fake.specs()), (1, 1))
+        sv.store.db.execute("DELETE FROM raw")  # a car saved before answers were kept
+        self.assertEqual((sv.raw(GOOD)["whole"], sv.raw(GOOD)["body"]["vin"]), (False, GOOD))
+        for name in os.listdir(self.d):
+            data = open(f"{self.d}/{name}", "rb").read()
+            for never in (b"must never be stored", b"ann-secret-1", b"ann-client-id", b"tok-ann"):
+                self.assertNotIn(never, data)
+
+    def test_errors_are_kept_for_their_owner_only(self):
+        sv, a, b = self.ready()
+        self.fake.mode[SUV] = 412
+        with self.assertRaises(S.Problem):
+            sv.lookup(ANN, SUV, a)
+        self.fake.mode[SUV] = "timeout"
+        with self.assertRaises(S.Problem):
+            sv.lookup(ANN, SUV, a)
+        self.fake.bad_ids.add("wrong-client-id")
+        with self.assertRaises(S.Problem):
+            sv.add_account(ANN, "Typo", "wrong-client-id", "wrong-secret-1")
+        rows = sv.store.answers(ANN)
+        self.assertEqual([(r["step"], r["status"], r["vin"]) for r in rows], [("sign-in", 401, None), ("lookup", None, SUV), ("lookup", 412, SUV)])
+        self.assertEqual(rows[2]["body"], {"error": "x"})
+        self.assertIn("one-time registration", rows[2]["said"])
+        self.assertEqual(sv.store.answers(BOB), [])
+        sv.store.save_answers(ANN, "Main", GOOD, [("lookup", 500, "null")] * 130, "x")
+        self.assertEqual(len(sv.store.answers(ANN, limit=500)), S.ANSWERS)
+
+    def test_a_logging_problem_never_loses_a_paid_record(self):
+        sv, a, _ = self.ready()
+        sv.store.save_answers = lambda *x: (_ for _ in ()).throw(sqlite3.OperationalError("full"))
+        self.assertTrue(sv.lookup(ANN, GOOD, a)[1])
+        self.assertTrue(sv.saved(GOOD))
+
+
 class Upgrades(Case):
     def test_older_data_is_copied_then_upgraded(self):
         sv, a, _ = self.ready()
@@ -508,6 +564,27 @@ class Site(Case):
         self.ask("POST", "/preferences", {"csrf": self.csrf(), "models": "Model S"})
         self.assertNotIn("What are you looking for?", self.ask("GET", "/")[1])
 
+    def test_raw_pages_and_tool(self):
+        self.add(), self.add("Bob")
+        self.ask("POST", "/connector", {"csrf": self.csrf(), "do": "on"})
+        self.assertEqual(self.ask("GET", "/raw/" + GOOD)[0], 400)
+        self.tool("look_up_vins", vins=[GOOD], use_credit=True)
+        self.fake.mode[SUV] = 403
+        self.tool("look_up_vins", vins=[SUV], use_credit=True)
+        page = self.ask("GET", "/raw/" + GOOD, who="Bob")[1]
+        for text in ("ZZ99", "data-copy", "batterySoHTimestamp", "1 option code and 1 field"):
+            self.assertIn(text, page)
+        self.assertIn(f'href="/raw/{GOOD}"', self.ask("GET", "/car/" + GOOD)[1])
+        self.assertIn("Lookup: 403", self.ask("GET", "/answers")[1])
+        self.assertNotIn("403", self.ask("GET", "/answers", who="Bob")[1])
+        out = self.tool("raw_answers", vin=GOOD)
+        self.assertEqual((out["car"]["not_recognized"]["codes"][0]["code"], out["car"]["answer"]["response"]["trim"]), ("ZZ99", "100D"))
+        out = self.tool("raw_answers", errors_only=True)
+        self.assertEqual([(a["status"], a["answer"]) for a in out["last_answers"]], [(403, {"error": "x"})])
+        self.assertEqual(self.fake.specs(), 2)
+        for path in ("/raw/" + GOOD, "/answers", "/api/raw/" + GOOD):
+            self.assertEqual(self.ask("GET", path, who=None)[0], 401)
+
     def test_connector_uses_its_persons_list(self):
         self.add()
         self.ask("POST", "/connector", {"csrf": self.csrf(), "do": "on"})
@@ -542,7 +619,7 @@ class Site(Case):
         self.assertEqual((st, b["result"]["protocolVersion"]), (200, "2025-06-18"))
         self.assertEqual(self.rpc("ping", key="Basic " + "A" * 40)[0], 403)
         self.assertEqual(self.rpc("ping", Origin="https://evil.example")[0], 403)
-        self.assertEqual([t["name"] for t in self.rpc("tools/list")[1]["result"]["tools"]], ["look_up_vins", "list_cars", "credit_left", "save_found_cars", "list_found_cars"])
+        self.assertEqual([t["name"] for t in self.rpc("tools/list")[1]["result"]["tools"]], ["look_up_vins", "list_cars", "credit_left", "save_found_cars", "list_found_cars", "raw_answers"])
         for path in ("/", "/accounts", "/cars", "/api/cars"):
             self.assertEqual(self.ask("GET", path, server=self.mcp, Authorization=self.KEY)[0], 404)
         out = self.tool("save_found_cars", cars=[{"vin": GOOD, "price": 19000, "location": "Chicago, IL", "call": "look it up", "why": "Good."}, {"vin": "BAD123"}, {"price": 1}])

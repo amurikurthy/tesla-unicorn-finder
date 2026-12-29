@@ -33,6 +33,13 @@
     };
     if (i.complete && i.src && !i.naturalWidth && i.loading !== "lazy") gone(); else i.addEventListener("error", gone);
   });
+  document.querySelectorAll("[data-copy]").forEach((b) => b.addEventListener("click", async () => {
+    const el = document.getElementById(b.dataset.copy);
+    try { await navigator.clipboard.writeText(el.textContent); b.textContent = "Copied"; } catch {
+      getSelection().selectAllChildren(el); b.textContent = "Selected, now copy it";
+    }
+    setTimeout(() => { b.textContent = "Copy"; }, 2500);
+  }));
   document.querySelectorAll("form").forEach((f) => f.addEventListener("submit", (ev) => {
     const b = ev.submitter, ask = b && b.dataset.confirm;
     if (ask && !window.confirm(ask)) { ev.preventDefault(); return; }

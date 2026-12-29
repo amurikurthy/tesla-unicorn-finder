@@ -27,7 +27,7 @@ _opener = urllib.request.build_opener(_NoRedirect)
 
 
 def http(method, url, headers=None, form=None, timeout=30):
-    """(status, parsed body). Raises OSError when there was no answer. Never follows a redirect."""
+    """(status, parsed body, or plain text when it isn't JSON). Raises OSError when there was no answer. Never follows a redirect."""
     data = urllib.parse.urlencode(form).encode() if form is not None else None
     req = urllib.request.Request(url, data=data, method=method, headers={"User-Agent": AGENT, "Accept": "application/json", **(headers or {})})
     try:
@@ -38,14 +38,14 @@ def http(method, url, headers=None, form=None, timeout=30):
     try:
         return status, json.loads(raw or b"null")
     except ValueError:
-        return status, None
+        return status, raw[:20000].decode("utf-8", "replace")
 
 
 class Tesla:
     def __init__(self, http=http):
         self.http, self.tokens, self.lock = http, {}, threading.Lock()
 
-    def token(self, key, client_id, secret, fresh=False):
+    def token(self, key, client_id, secret, fresh=False, note=lambda *a: None):
         with self.lock:
             tok = self.tokens.get(key)
             if tok and tok[1] > time.time() + 60 and not fresh:
@@ -53,9 +53,11 @@ class Tesla:
         try:
             st, js = self.http("POST", AUTH_URL, form={"grant_type": "client_credentials", "client_id": client_id,
                                                        "client_secret": secret, "scope": "openid vehicle_specs", "audience": API_URL})
-        except OSError:
+        except OSError as e:
+            note("sign-in", None, f"No answer ({type(e).__name__})")
             raise TeslaError("refused", "Couldn't reach Tesla. Nothing was charged.")
         if st != 200 or not isinstance(js, dict) or not js.get("access_token"):
+            note("sign-in", st, js)
             if st in (400, 401, 403):
                 raise TeslaError("refused", "Tesla didn't accept this account's key, or its app doesn't have Vehicle Specs turned on yet. Nothing was charged.")
             raise TeslaError("refused", f"Tesla's sign-in answered with error {st}. Nothing was charged.")
@@ -67,18 +69,24 @@ class Tesla:
             self.tokens[key] = (js["access_token"], time.time() + life)
         return js["access_token"]
 
+    def tokens_seen(self):
+        with self.lock:
+            return [t for t, _ in self.tokens.values()]
+
     def forget(self, key):
         with self.lock:
             self.tokens.pop(key, None)
 
-    def specs(self, key, client_id, secret, vin):
-        """Tesla's record for the VIN. One call at most is ever charged."""
+    def specs(self, key, client_id, secret, vin, note=lambda *a: None):
+        """Tesla's record for the VIN. One call at most is ever charged. `note` gets each answer: step, status, body."""
         for attempt in (0, 1):
-            tok = self.token(key, client_id, secret, fresh=attempt == 1)
+            tok = self.token(key, client_id, secret, fresh=attempt == 1, note=note)
             try:
                 st, js = self.http("GET", f"{API_URL}/api/1/vehicles/{vin}/specs", headers={"Authorization": "Bearer " + tok})
-            except OSError:
+            except OSError as e:
+                note("lookup", None, f"No answer ({type(e).__name__})")
                 raise TeslaError("unclear", "Tesla didn't answer in time. It may still have counted the lookup, so it's counted here.")
+            note("lookup", st, js)
             if st != 401:
                 break
         if st == 200:
