@@ -74,15 +74,18 @@ That's the only file you need. The first start makes two folders next to `docker
 In Pangolin, add one public HTTPS resource such as `vin.example.com`. It serves the page, and Claude's connector at `/mcp`:
 
 - **Target:** the new site, `http`, `tesla-unicorn-finder`, port `8080`
-- **Platform SSO on**, for people. A PIN, password or shared link isn't enough, because those don't say who someone is.
-- **Header authentication on**, for Claude, with a username and a long random password.
-- **Rules:** none
+- **Platform SSO on.** A PIN, password or shared link isn't enough, because those don't say who someone is.
+- **Rules on**, with one rule: **Bypass Auth**, **Path**, `/mcp`. Use that exact path with no `*`, on Pangolin 1.21.0 or newer. Everything else on the address keeps its login.
+
+The rule is there because Claude can't pass a login page. When it sets up a connector it seems to try the address once without its key. Without the rule, Pangolin answers with its login, and Claude says it couldn't connect. Header authentication on the resource didn't get around that, and Pangolin doesn't check it on a path that bypasses authentication.
 
 Friends need a user on your Pangolin with access to this resource.
 
 ### 3. Claude
 
-1. On the page, open **Claude** and press **Let Claude in**.
+Make up a username and a **long random password** for Claude. The site's own check of that key is the only thing guarding `/mcp`.
+
+1. On the page, open **Claude** and press **Let Claude in**. Do the next step right away, because the first key to arrive is the one the site keeps.
 2. In Claude, add a custom connector with the address `https://vin.example.com/mcp`. Choose **API key**, set **Send as** to **Authorization (no prefix)**, and paste this as the key:
 
 ```
@@ -91,11 +94,11 @@ Basic <base64 of username:password>
 
 For the username `sample` and the password `sample-key`, that's `Basic c2FtcGxlOnNhbXBsZS1rZXk=`. Never put the username and password in the web address, and never paste the key in a chat.
 
-Pangolin checks the key, and the app checks it again: it remembers the first key it sees (as a hash) and refuses any other. To change it, change the password in Pangolin, press **I changed the key** on the page, then remove the connector in Claude and add it again. To cut Claude off, press **Turn it off**.
+The site remembers the first key it sees (as a hash) and refuses any other. Once Claude is connected, the page says **On since**, with the date. If it says that and Claude still can't connect, another key got there first: press **I changed the key** and connect again right away.
 
-**The key opens `/mcp` and nothing else.** Pangolin lets a right key through to every path, so the app refuses any other page asked for with a key, whatever name comes with it. And `/mcp` only goes by the key: being signed in doesn't open it.
+To change the key, press **I changed the key** on the page, then remove the connector in Claude and add it again with a new password. To cut Claude off, press **Turn it off**.
 
-Going by Pangolin's source, a login and header authentication work side by side on one resource, and the `Authorization` header reaches the app. Not tried on a live server yet. If the connector says no key arrived, the header is where to look.
+**The key opens `/mcp` and nothing else.** The app refuses any other page asked for with a key, whatever name comes with it. And `/mcp` only goes by the key: being signed in doesn't open it.
 
 ## Update
 
