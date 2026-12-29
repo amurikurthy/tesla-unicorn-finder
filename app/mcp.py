@@ -178,7 +178,7 @@ class Connector:
         if vin and self.svc.store.car(vin):
             r = self.svc.raw(vin)
             out["car"] = {"vin": vin, "saved": _day(r["at"]), "answer": r["body"], "not_recognized": r["unknown"], "only_known_fields": not r["whole"]}
-        rows = [a for a in self.svc.store.answers(person, vin) if errors_only is not True or a["said"] != "Saved."][:limit]
+        rows = [a for a in self.svc.store.answers(person, vin) if errors_only is not True or a["said"] not in ("Saved.", "Registered.")][:limit]
         out["last_answers"] = [{"at": datetime.fromtimestamp(a["at"], timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "account": a["account"], "vin": a["vin"], "step": a["step"], "status": a["status"],
                                 "site_said": a["said"], **({} if vin and a["said"] == "Saved." else {"answer": a["body"]})} for a in rows]
         if not vin:

@@ -14,6 +14,7 @@ code() { from -o /dev/null -w '%{http_code}' "$@"; }
 [ "$(code -H 'Remote-User: sam' "http://$app:8080/")" = 200 ] || { echo "The page didn't open with a login"; exit 1; }
 from -H 'Remote-User: sam' "http://$app:8080/" | grep -q "Set your preferences" || { echo "A first visit doesn't point to Preferences"; exit 1; }
 [ "$(code -X POST -H 'Content-Type: application/json' -d '{}' "http://$app:8081/mcp")" = 401 ] || { echo "The connector answered without a key"; exit 1; }
+[ "$(code "http://$app:8080/.well-known/appspecific/com.tesla.3p.public-key.pem")" = 404 ] || { echo "The path for Tesla's key isn't open, or shows something before there's a key"; exit 1; }
 [ -z "$(docker port "$app")" ] || { echo "A port is published"; exit 1; }
 docker compose down
 echo "A second container reached both ports by name, and nothing is published."

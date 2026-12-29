@@ -254,12 +254,26 @@ def _could(d, ad):
     return head, why + (". Only Tesla's record can confirm it." if state != "no" else ". Tesla's record would settle it.")
 
 
-def accounts(me, everyone, connector, month, stop, **kw):
+def _register(a, hid, host):
+    """Tesla's one-time registration, as one button and the two things only the person can do."""
+    from service import KEY_PATH
+    done = a["registered"]
+    at = (done or {}).get("domain") or host
+    form = f"""<ol><li>At developer.tesla.com, open this app and add {f"<b>https://{e(at)}</b>" if at else "this page's https address"} as an <b>Allowed Origin</b>.</li>
+<li>In Pangolin, open this page's resource, then <b>Rules</b>. Turn rules on and add one: <b>Bypass Auth</b>, <b>Path</b>, with this as the value. Tesla has to read the public key there without a login, and that path shows nothing else.<pre id="p{e(a["id"])}" tabindex="0">{KEY_PATH}</pre><button type="button" data-copy="p{e(a["id"])}">Copy</button></li>
+<li>Press the button. The site makes the key, checks that it can be read, and registers the app. It's free, and safe to press again.
+<form method="post" action="/accounts/register" class="row">{hid}<input type="hidden" name="id" value="{e(a["id"])}"><label>This page's address <input name="address" maxlength="200" value="{e(at)}" placeholder="finder.example.com" required></label><button>Register with Tesla</button></form></li></ol>"""
+    if done:
+        return f'<p>{icon("good")} Registered with Tesla for {e(done["domain"])} on {e(iso(done["at"]))}.</p><details><summary>Register it again</summary>{form}</details>'
+    return f'<details><summary>Register with Tesla</summary><p class="hint">Tesla wants this once for every new app. Skip it if lookups already work, or if the app was registered somewhere else before.</p>{form}</details>'
+
+
+def accounts(me, everyone, connector, month, stop, host="", **kw):
     hid = f'<input type="hidden" name="csrf" value="{e(me["csrf"])}">'
     mine = "".join(f"""<article class="acct"><div class="top"><div><h3>{e(a["name"])}</h3><p class="hint">Client ID ending {e(a["tail"])}</p></div><p class="price">{usd(a["left_cents"])}<small>left of $10.00</small></p></div>
 <progress max="1000" value="{a["left_cents"]}">{usd(a["left_cents"])}</progress><p>{a["lookups_left"]} lookups before this site stops itself, {usd(stop)} into the month's credit.</p>
 <form method="post" action="/accounts/used" class="row">{hid}<input type="hidden" name="id" value="{e(a["id"])}"><label>Tesla's page says I've used <span>$<input name="used" inputmode="decimal" size="6" value="{a["used_cents"] / 100:.2f}"></span></label><button>Correct it</button></form>
-<form method="post" action="/accounts/remove" class="quiet">{hid}<input type="hidden" name="id" value="{e(a["id"])}"><button class="link" data-confirm="Remove this account? Saved cars stay.">Remove account</button></form></article>""" for a in me["accounts"])
+{_register(a, hid, host)}<form method="post" action="/accounts/remove" class="quiet">{hid}<input type="hidden" name="id" value="{e(a["id"])}"><button class="link" data-confirm="Remove this account? Saved cars stay.">Remove account</button></form></article>""" for a in me["accounts"])
     others = "".join(f'<li>{e(a["owner_name"])}: {e(a["name"])}, {usd(a["left_cents"])} left</li>' for a in everyone if a["owner"] != me["id"])
     if connector.get("person") == me["id"]:
         state = f"On since {iso(connector['seen'])}, and only for the key it first saw." if connector.get("key") else "On, and waiting for Claude's first connection."
@@ -337,9 +351,9 @@ def raw(me, r, title, **kw):
 
 
 def answers(me, rows, u, **kw):
-    look = lambda a: "good" if a["status"] == 200 and a["said"] == "Saved." else "warn"
-    out = "".join(f"""<article class="car {"good" if look(a) == "good" else "near"}"><div class="top"><div><h2>{icon(look(a))} {"Sign-in" if a["step"] == "sign-in" else "Lookup"}: {e(a["status"] or "no answer")}</h2>
-<p class="vin">{e(a["vin"] or "No car, adding an account")}</p></div><p class="hint">{datetime.fromtimestamp(a["at"]).strftime("%b %-d, %-I:%M %p")}<br>{e(a["account"])}</p></div><p>{e(a["said"])}</p><details><summary>What Tesla sent</summary>{_pre(a["body"], f"a{n}")}</details></article>""" for n, a in enumerate(rows))
+    look = lambda a: "good" if a["status"] == 200 and a["said"] in ("Saved.", "Registered.") else "warn"
+    out = "".join(f"""<article class="car {"good" if look(a) == "good" else "near"}"><div class="top"><div><h2>{icon(look(a))} { {"sign-in": "Sign-in", "register": "Registration"}.get(a["step"], "Lookup") }: {e(a["status"] or "no answer")}</h2>
+<p class="vin">{e(a["vin"] or "About the account, not a car")}</p></div><p class="hint">{datetime.fromtimestamp(a["at"]).strftime("%b %-d, %-I:%M %p")}<br>{e(a["account"])}</p></div><p>{e(a["said"])}</p><details><summary>What Tesla sent</summary>{_pre(a["body"], f"a{n}")}</details></article>""" for n, a in enumerate(rows))
     odd = ""
     if u["codes"] or u["fields"]:
         odd = f'<section><h2>{icon("unk")} Not recognized so far</h2><p class="hint">Over every saved car. This is what a fix would start from.</p><dl class="facts">' + "".join(

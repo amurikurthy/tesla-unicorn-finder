@@ -9,10 +9,12 @@ import nhtsa
 import raw
 import report as R
 import vin as V
-from store import Problem
-from tesla import ASK, Tesla, TeslaError, grants_specs, http
+from store import Problem, point
+from tesla import ASK, Tesla, TeslaError, http
 
 DAY = 86400
+KEY_PATH = "/.well-known/appspecific/com.tesla.3p.public-key.pem"     # where Tesla looks for an app's public key
+DOMAIN = re.compile(r"(?=.{4,200}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,40}")
 
 
 class Service:
@@ -113,15 +115,47 @@ class Service:
             raise Problem("Paste the client ID and the client secret from your own Tesla app.")
         got = []
         try:
-            token = self.tesla.token("new", client_id, secret, fresh=True, note=lambda *a: got.append(a))  # a sign-in only, which Tesla doesn't charge for
+            _, specs = self.tesla.sign_in("new", client_id, secret, lambda *a: got.append(a))  # a sign-in only, which Tesla doesn't charge for
         except TeslaError as e:
             self._keep(person, name.strip()[:40], None, got, (client_id, secret), str(e))
             raise Problem(str(e) + " The account wasn't added.")
         finally:
             self.tesla.forget("new")
         self.store.add_account(person, name.strip(), client_id, secret)
-        return "Tesla accepted the key, and the account is added." if grants_specs(token) is not False else \
+        return "Tesla accepted the key, and the account is added." if specs is not False else \
             f"The account is added, but Tesla hasn't given its app Vehicle Specs, so lookups won't work yet. {ASK}"
+
+    def register(self, person, account_id, address):
+        """Everything Tesla's one-time registration needs, from one button. Safe to press again."""
+        domain = re.sub(r"^https?://", "", str(address or "").strip().lower()).split("/")[0].rstrip(".")
+        if not DOMAIN.fullmatch(domain):
+            raise Problem("Type the web address this page opens at, like finder.example.com.")
+        client_id, secret = self.store.keys(person, account_id)
+        name = next(a["name"] for a in self.store.accounts(person) if a["id"] == account_id)
+        pem = self.store.tesla_key(domain, make=True)
+        self._reachable(domain, pem)
+        got, said = [], "Registered."
+        try:
+            self.tesla.register(account_id, client_id, secret, domain, point(pem), lambda *a: got.append(a))
+        except TeslaError as e:
+            said = str(e)
+            raise Problem(said)
+        finally:
+            self._keep(person, name, None, got, (client_id, secret), said)
+        self.store.registered(person, account_id, domain)
+        return f"Done. Tesla registered {name} for {domain}. Keep the Pangolin rule in place, because Tesla wants the key to stay readable."
+
+    def _reachable(self, domain, pem):
+        """Read the key the way Tesla will. When this server can't reach its own address at all, Tesla still gets to try."""
+        try:
+            st, body = self.get("GET", f"https://{domain}{KEY_PATH}", timeout=10)
+        except (OSError, ValueError):
+            return
+        if st == 200 and isinstance(body, str) and "".join(body.split()) == "".join(pem.split()):
+            return
+        if st in (301, 302, 303, 307, 308, 401, 403) or st == 200:
+            raise Problem(f"The key is ready, but https://{domain} still asks for a login before showing it. Add the Pangolin rule from step 2, then press this again.")
+        raise Problem(f"The key is ready, but https://{domain} answered with error {st} instead of showing it. Check that this address opens this site, then press this again.")
 
     def remove_account(self, person, account_id):
         self.store.remove_account(person, account_id)

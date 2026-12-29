@@ -35,7 +35,7 @@ You need a server with Docker, a [Pangolin](https://docs.pangolin.net) server on
 1. Sign in at [developer.tesla.com](https://developer.tesla.com) with your own Tesla account and create an application.
 2. Lookups need the **Vehicle Specs** scope. Tick it if the app's API and Scopes page lists it. It may not be there. Then ask Tesla for `vehicle_specs` through **Support Inquiry** in the developer dashboard, with your client ID and what you'll use it for. Never send the client secret.
 3. Add a payment method and a billing limit if Tesla asks for them. The $10 monthly credit covers what this site spends.
-4. Tesla asks every new app to register once with a web address that hosts its public key. See [Partner endpoints](https://developer.tesla.com/docs/fleet-api/endpoints/partner-endpoints). If that's missing, a lookup here says so and costs nothing.
+4. Tesla asks every new app to register once with a web address that hosts a public key. The site does that for you: see [Register with Tesla](#5-register-with-tesla). An app that's already registered somewhere else can skip it.
 
 You can set up the rest while you wait. Preferences and found cars work with no Tesla account added, and so does Claude's connector. Adding your app under **Accounts** checks for free whether Tesla accepts the key and gives it that scope.
 
@@ -88,7 +88,7 @@ In Pangolin, add a public HTTPS resource such as `vin.example.com`:
 
 - **Target:** the new site, `http`, `tesla-unicorn-finder`, port `8080`
 - **Authentication:** Pangolin's own login (platform SSO) **on**. A PIN, password or shared link isn't enough, because those don't say who someone is.
-- **Rules:** none
+- **Rules:** none, apart from the one in step 5
 
 Friends need a user on your Pangolin with access to this resource. Open the page, go to **Accounts**, and add your Tesla app's client ID and secret there.
 
@@ -109,6 +109,18 @@ For the username `sample` and the password `sample-key`, that's `Basic c2FtcGxlO
 Pangolin checks the key, and the app checks it again: it remembers the first key it sees (as a hash) and refuses any other. To change it, change the password in Pangolin, press **I changed the key** on the page, then remove the connector in Claude and add it again. To cut Claude off, press **Turn it off**.
 
 Not tested yet: whether Pangolin passes the `Authorization` header on to the app. Its open source middleware leaves that header alone. If the connector says no key arrived, that's why.
+
+### 5. Register with Tesla
+
+Only for a new Tesla app, once the page opens at its own address. Under **Accounts**, open **Register with Tesla** on that account. It gives the exact address and path to copy:
+
+1. At developer.tesla.com, add the page's address as an **Allowed Origin** on the app, such as `https://vin.example.com`.
+2. In Pangolin, on the page's resource, turn on **Rules** and add one: **Bypass Auth**, **Path**, `/.well-known/appspecific/com.tesla.3p.public-key.pem`. Use that exact path with no `*`, on Pangolin 1.21.0 or newer. Everything else on the page keeps its login.
+3. Press **Register with Tesla**. The site makes the key, checks that it can be read without a login, and asks Tesla to register the app. That's free. Tesla's answer shows on the page.
+
+Leave the rule in place, because Tesla wants the key to stay readable. That path returns the public key and nothing else, and ignores any login headers sent with it. The private half is thrown away as soon as the key is made: it would only sign commands to a car, and this site never sends any.
+
+One address holds one key. If Tesla says a key already belongs to another app, open the page at a second address in Pangolin and register the second app there.
 
 ## Update
 

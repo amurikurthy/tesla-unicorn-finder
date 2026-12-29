@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pages as P
 import wants
 from mcp import Connector
-from service import Service
+from service import DOMAIN, KEY_PATH, Service
 from store import CantStart, Problem, Store, month
 from vin import BadVin, clean
 
@@ -91,6 +91,10 @@ class Web(Base):
         pid = f"user:{user.lower()}" if user else f"email:{email.lower()}" if email else None
         return pid and self.svc.store.person(pid[:200], name[:80], email[:200])
 
+    def host(self):
+        name = self.one("Host").lower().split(":")[0]
+        return name if DOMAIN.fullmatch(name) else ""
+
     @staticmethod
     def _text(v):
         try:
@@ -133,6 +137,9 @@ class Web(Base):
             return
         if path == "/healthz":
             return self.send(200, {"ok": True, "version": VERSION})
+        if path == KEY_PATH:  # open to anyone, so nothing about who is asking is read here
+            pem = self.svc.store.tesla_key(self.host())
+            return self.send(200, pem, "application/x-pem-file") if pem else self.send(404, {"error": "no key yet"})
         if path in STATIC:
             return self.send(200, open(os.path.join(HERE, path[1:]), "rb").read(), STATIC[path], {"Cache-Control": "no-cache"})
         who = self.person()
@@ -179,7 +186,7 @@ class Web(Base):
             vin = svc.free_vin(path[5:])
             return self.html(200, P.raw(me, svc.raw(vin), svc.saved(vin)["title"], **kw))
         if path == "/accounts":
-            return self.html(200, P.accounts(me, svc.store.accounts(), svc.store.connector(), time.strftime("%B %Y", time.strptime(month(), "%Y-%m")), svc.store.settings()["stop_at_cents"], **kw))
+            return self.html(200, P.accounts(me, svc.store.accounts(), svc.store.connector(), time.strftime("%B %Y", time.strptime(month(), "%Y-%m")), svc.store.settings()["stop_at_cents"], self.host(), **kw))
         if path.startswith("/car/"):
             vin = svc.free_vin(path[5:])
             rep, ad = svc.saved(vin), (svc.found(vin, person=who["id"]) or [None])[0]
@@ -237,6 +244,8 @@ class Web(Base):
             if path == "/accounts/add":
                 said = svc.add_account(pid, f.get("name", ""), f.get("client_id", ""), f.get("client_secret", ""))
                 return self.go(back, said, "good" if "won't work" not in said else "bad")
+            if path == "/accounts/register":
+                return self.go(back, svc.register(pid, f.get("id"), f.get("address")))
             if path == "/accounts/remove":
                 svc.remove_account(pid, f.get("id"))
                 return self.go(back, "The account is removed, and its key is gone from this site.")

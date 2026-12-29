@@ -44,9 +44,14 @@ class Fake:
     """Stands in for every outside call. `mode` maps a VIN to an error."""
     def __init__(self):
         self.calls, self.mode, self.bad_ids, self.hold = [], {}, set(), None
+        self.partner = self.hosted = None
 
-    def __call__(self, method, url, headers=None, form=None, timeout=30):
+    def __call__(self, method, url, headers=None, form=None, timeout=30, js=None):
         self.calls.append((method, url))
+        if "partner_accounts" in url:
+            return self.partner(method, url, js)
+        if "/.well-known/" in url:
+            return self.hosted(url)
         if "oauth2" in url:
             if form["client_id"] in self.bad_ids:
                 return 401, {"error": "invalid_client"}

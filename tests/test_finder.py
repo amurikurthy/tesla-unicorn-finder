@@ -355,9 +355,9 @@ class Raw(Case):
         with self.assertRaises(S.Problem):
             sv.add_account(ANN, "Typo", "wrong-client-id", "wrong-secret-1")
         rows = sv.store.answers(ANN)
-        self.assertEqual([(r["step"], r["status"], r["vin"]) for r in rows], [("sign-in", 401, None), ("lookup", None, SUV), ("lookup", 412, SUV)])
-        self.assertEqual(rows[2]["body"], {"error": "x"})
-        self.assertIn("one-time registration", rows[2]["said"])
+        self.assertEqual([(r["step"], r["status"], r["vin"]) for r in rows], [("sign-in", 401, None)] * 2 + [("lookup", None, SUV), ("lookup", 412, SUV)])
+        self.assertEqual(rows[3]["body"], {"error": "x"})
+        self.assertIn("Register with Tesla", rows[3]["said"])
         self.assertEqual(sv.store.answers(BOB), [])
         sv.store.save_answers(ANN, "Main", GOOD, [("lookup", 500, "null")] * 130, "x")
         self.assertEqual(len(sv.store.answers(ANN, limit=500)), S.ANSWERS)
@@ -583,9 +583,74 @@ class Site(Case):
         with self.assertRaisesRegex(S.Problem, "Support Inquiry"):
             svc.lookup(ANN, GOOD, svc.store.accounts(ANN)[0]["id"])
         self.assertEqual(svc.store.accounts(ANN)[0]["left_cents"], 1000)
-        svc.tesla.http = lambda *a, **k: (400, {"error": "invalid_scope"})
-        with self.assertRaisesRegex(S.Problem, "hasn't given this app Vehicle Specs.*Support Inquiry.*wasn't added"):
-            svc.add_account(ANN, "Second", "second-client", "second-secret")
+        svc.tesla.http = lambda *a, **k: (400, {"error": "invalid_scope"}) if "vehicle_specs" in k["form"]["scope"] else (200, {"access_token": "plain", "expires_in": 60})
+        self.assertRegex(svc.add_account(ANN, "Second", "second-client", "second-secret"), "added, but Tesla hasn't given its app Vehicle Specs.*Support Inquiry")
+        with self.assertRaisesRegex(S.Problem, "hasn't given this app Vehicle Specs"):  # a lookup never settles for the plain sign-in
+            svc.lookup(ANN, GOOD, svc.store.accounts(ANN)[1]["id"])
+        svc.tesla.http = lambda *a, **k: (401, {"error": "invalid_client"})
+        with self.assertRaisesRegex(S.Problem, "didn't accept this client ID and secret.*wasn't added"):
+            svc.add_account(ANN, "Third", "third-client", "third-secret")
+
+    KEY = "/.well-known/appspecific/com.tesla.3p.public-key.pem"
+
+    def register(self, address="finder.example.com", who="Ann"):
+        svc = self.web.RequestHandlerClass.svc
+        aid = svc.store.accounts("user:" + who.lower())[0]["id"]
+        r = self.ask("POST", "/accounts/register", {"csrf": self.csrf(who), "id": aid, "address": address}, who=who)
+        self.assertEqual((r[0], r[2]["Location"]), (303, "/accounts"))
+        return self.ask("GET", "/accounts", who=who, Cookie=r[2]["Set-Cookie"].split(";")[0])[1]
+
+    def test_register_with_tesla(self):
+        self.add()
+        svc = self.web.RequestHandlerClass.svc
+        self.assertEqual(self.ask("GET", self.KEY, who=None)[0], 404)
+        self.assertIn("web address this page opens at", self.register("nonsense"))
+        self.fake.hosted = lambda url: (302, "sign in")
+        self.assertIn("still asks for a login", self.register("https://Finder.example.com/"))
+        st, pem, head = self.ask("GET", self.KEY, who=None)
+        self.assertEqual((st, pem.splitlines()[0].strip("-")), (200, "BEGIN PUBLIC KEY"))
+        self.assertNotIn("PRIVATE", open(self.c + "/config.json").read())
+        self.fake.hosted = lambda url: (200, pem) if url == "https://finder.example.com" + self.KEY else self.fail(url)
+        self.fake.partner = lambda m, u, js: (400, {"error": "Root domain must match registered allowed origin"})
+        self.assertIn("Allowed Origin", self.register())
+        self.fake.partner = lambda m, u, js: (200, {"response": {"public_key": "04" + "ab" * 64}})
+        self.assertIn("read a different key", self.register())
+        self.assertIsNone(svc.store.accounts(ANN)[0]["registered"])
+        asked = []
+        self.fake.partner = lambda m, u, js: asked.append((m, js)) or (200, {"response": {"public_key": S.point(pem)}})
+        page = self.register()
+        self.assertIn("Tesla registered Ann main for finder.example.com", page)
+        self.assertIn("Registered with Tesla for finder.example.com on", page)
+        self.assertEqual(asked, [("POST", {"domain": "finder.example.com"})])
+        self.assertEqual(self.ask("GET", self.KEY, who=None)[1], pem)
+        self.assertEqual(self.fake.specs(), 0)
+        self.assertEqual(S.Store(self.c, self.d).tesla_key("finder.example.com"), pem)  # after a restart
+
+    def test_a_key_tesla_already_has(self):
+        self.add()
+        self.fake.hosted = lambda url: (_ for _ in ()).throw(OSError("no way back in"))  # Tesla may still reach it
+        pem = self.web.RequestHandlerClass.svc.store.tesla_key("finder.example.com", make=True)
+        self.fake.partner = lambda m, u, js: (422, {"error": "Validation failed: Public key hash has already been taken"}) if m == "POST" else (200, {"response": {"public_key": S.point(pem)}})
+        self.assertIn("already has this site&#x27;s key", self.register())
+        self.fake.partner = lambda m, u, js: (422, {"error": "Public key hash has already been taken"}) if m == "POST" else (404, None)
+        self.assertIn("belongs to another app", self.register())
+        self.assertIn("Registration: 422", self.ask("GET", "/answers")[1])
+
+    def test_the_open_path_opens_nothing_else(self):
+        svc = self.web.RequestHandlerClass.svc
+        a, b = svc.store.tesla_key("one.example.com", make=True), svc.store.tesla_key("two.example.com", make=True)
+        self.assertNotEqual(a, b)
+        self.assertEqual([self.ask("GET", self.KEY, who=None, Host=h)[1] for h in ("one.example.com", "two.example.com:443")], [a, b])
+        self.assertEqual(self.ask("GET", self.KEY, who=None, Host="three.example.com")[0], 404)
+        before = json.dumps(svc.store.settings()["people"])
+        self.assertEqual(self.ask("GET", self.KEY, who="Mallory", Host="one.example.com")[1], a)
+        self.assertEqual(json.dumps(svc.store.settings()["people"]), before)
+        for path in ("/.well-known/", "/.well-known/appspecific/", self.KEY + "/", self.KEY + "/accounts", self.KEY.upper()):
+            self.assertEqual(self.ask("GET", path, who=None)[0], 401, path)
+        for path in (self.KEY + "/../../../accounts", self.KEY + "%2f..%2faccounts", "/" + self.KEY, self.KEY + "/%2e%2e/accounts", self.KEY + "\\..\\accounts", self.KEY + ";/accounts"):
+            self.assertEqual(self.ask("GET", path, who="Mallory")[0], 400, path)
+        self.assertEqual(self.ask("POST", self.KEY, {"x": 1}, who=None)[0], 401)
+        self.assertEqual(self.ask("GET", self.KEY, who=None, server=self.mcp)[0], 404)
 
     def test_raw_pages_and_tool(self):
         self.add(), self.add("Bob")

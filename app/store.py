@@ -10,12 +10,14 @@ import time
 from datetime import datetime, timezone
 
 from cryptography.fernet import Fernet, InvalidToken
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_pem_public_key
 
 CREDIT = 1000        # Tesla's monthly discount per account, in cents
 PRICE = 10           # one specs lookup, in cents
 ANSWERS = 100        # Tesla's last answers kept for each person
 HERE = os.path.dirname(os.path.abspath(__file__))
-OURS = ("connector", "people", "accounts", "preferences")   # the only parts of the config file the site itself writes
+OURS = ("connector", "people", "accounts", "preferences", "tesla_keys")   # the only parts of the config file the site itself writes
 
 # Every change to the saved data's shape is one more step here. Never edit a step that has shipped.
 STEPS = ["""
@@ -39,6 +41,11 @@ class CantStart(Exception):
 
 class Problem(Exception):
     """Something to tell the person in plain words."""
+
+
+def point(pem):
+    """A public key the way Tesla's answers write it."""
+    return load_pem_public_key(pem.encode()).public_bytes(Encoding.X962, PublicFormat.UncompressedPoint).hex()
 
 
 def month(now=None):
@@ -232,7 +239,7 @@ class Store:
     def _view(self, a):
         u = self.usage(a)
         return {"id": a["id"], "owner": a.get("owner"), "owner_name": self.name(a.get("owner")), "name": a.get("name") or "Account",
-                "tail": a.get("tail", ""), **u}
+                "tail": a.get("tail", ""), "registered": a.get("registered"), **u}
 
     def usage(self, a):
         m = month()
@@ -278,6 +285,27 @@ class Store:
             u = self.usage(a)
             a["elsewhere"] = {u["month"]: max(0, int(cents) - u["ours_cents"])}
             self.save()
+
+    def registered(self, owner, account_id, domain):
+        with self.lock:
+            self.mine(owner, account_id)["registered"] = {"domain": domain, "at": datetime.now().strftime("%Y-%m-%d")}
+            self.save()
+
+    # -- the public key Tesla reads, one for each address
+    def tesla_key(self, domain, make=False):
+        """The PEM for an address. An address without its own gets the only one there is, in case the proxy changed the name on the way."""
+        with self.lock:
+            keys = self.settings()["tesla_keys"]
+            if domain in keys:
+                return keys[domain]
+            if not make:
+                return next(iter(keys.values())) if len(keys) == 1 else None
+            if len(keys) >= 50:
+                raise Problem("This site already has keys for 50 addresses.")
+            # The private half would only sign commands to a car. This site never sends any, so it's never saved.
+            keys[domain] = ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo).decode()
+            self.save()
+            return keys[domain]
 
     # -- paid lookups
     def reserve(self, owner, account_id, vin):

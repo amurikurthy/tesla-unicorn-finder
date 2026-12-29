@@ -24,5 +24,6 @@
   "connector": {"person": null},
   "people": {},
   "accounts": [],
-  "preferences": {}
+  "preferences": {},
+  "tesla_keys": {}
 }
