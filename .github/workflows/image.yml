@@ -63,6 +63,11 @@ jobs:
           docker pull -q "$old" || { echo "Nothing published yet, so this starts from the new image."; old=tesla-unicorn-finder:new; }
           bash tests/update.sh "$old" tesla-unicorn-finder:new
 
+      - name: Run the README's compose file and reach the app by name from a second container
+        run: |
+          docker tag tesla-unicorn-finder:new "$IMAGE:latest"
+          bash tests/network.sh
+
       - name: Image tags
         id: meta
         uses: docker/metadata-action@v5

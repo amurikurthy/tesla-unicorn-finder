@@ -336,7 +336,7 @@ def start(config="/config", data="/data", get=None):
         store = Store(config, data)
     except CantStart as e:
         log(f"CAN'T START: {e}")
-        cfg = {"listen": "127.0.0.1", "web_port": 8080, "connector_port": 8081}
+        cfg = {"web_port": 8080, "connector_port": 8081}
         try:
             with open(os.path.join(config, "config.json"), encoding="utf-8") as f:
                 raw = json.load(f)
@@ -348,10 +348,10 @@ def start(config="/config", data="/data", get=None):
         cfg, svc = store.cfg, Service(store, **({"get": get} if get else {}))
         web = type("Web", (Web,), {"svc": svc})
         claude = type("Claude", (Claude,), {"svc": svc, "tools": Connector(svc, VERSION)})
-    servers = [Server((cfg["listen"], cfg["web_port"]), web), Server((cfg["listen"], cfg["connector_port"]), claude)]
+    servers = [Server(("0.0.0.0", cfg["web_port"]), web), Server(("0.0.0.0", cfg["connector_port"]), claude)]
     for s in servers:
         threading.Thread(target=s.serve_forever, daemon=True).start()
-    log(f"Tesla Unicorn Finder {SHOWN}: web page on {cfg['listen']}:{cfg['web_port']}, Claude's connector on {cfg['listen']}:{cfg['connector_port']}/mcp")
+    log(f"Tesla Unicorn Finder {SHOWN}: web page on port {cfg['web_port']}, Claude's connector on port {cfg['connector_port']}/mcp")
     return servers
 
 

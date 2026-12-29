@@ -22,7 +22,7 @@ It was made for the cars that could have come with SC01: Model S from 2012 and M
 
 ## It has to sit behind a login
 
-The app has no login of its own. It believes the `Remote-User`, `Remote-Email` and `Remote-Name` headers from the proxy in front of it, so **nothing but that proxy may reach it**. The compose file below does that: the app listens on 127.0.0.1 inside the Pangolin container's network, and no port is published. Don't publish one, and don't set `listen` to `0.0.0.0` on a network you share with other containers.
+The app has no login of its own. It believes the `Remote-User`, `Remote-Email` and `Remote-Name` headers from the proxy in front of it, so **nothing but that proxy may reach it**. In the compose file below, the app and Pangolin's container have a network to themselves, and no port is published. Keep it that way: publish no port, and put no other container on that network. Anything on it, or running on the server itself, could pretend to be you.
 
 Until a login is in front of it, every page refuses to open. If you ever switch the login off on the page's address, anyone could pretend to be you.
 
@@ -46,23 +46,18 @@ You need a server with Docker, a [Pangolin](https://docs.pangolin.net) server on
 # tesla-unicorn-finder/docker/docker-compose.yml
 name: tesla-unicorn-finder
 services:
-  # Shares tesla-unicorn-finder-pangolin-cli's network and listens on 127.0.0.1 there, so only Pangolin can reach it
+  # Trusts whatever reaches it, so publish no ports here and put no other containers on this network
   tesla-unicorn-finder:
     image: ghcr.io/amurikurthy/tesla-unicorn-finder:latest
     container_name: tesla-unicorn-finder
     restart: always
-    network_mode: "service:tesla-unicorn-finder-pangolin-cli"
     environment:
       - TZ=Etc/UTC
     volumes:
       - ../config:/config                                  # config.json: accounts and settings
       - ../data:/data                                      # saved cars, and the key that locks the accounts
-    depends_on:
-      tesla-unicorn-finder-pangolin-cli:
-        condition: service_started
-        restart: true
 
-  # Pangolin CLI as a site. No ports are published
+  # Pangolin CLI as a site. It reaches the app by name: tesla-unicorn-finder, ports 8080 and 8081
   tesla-unicorn-finder-pangolin-cli:
     image: fosrl/pangolin-cli
     container_name: tesla-unicorn-finder-pangolin-cli
@@ -89,7 +84,7 @@ That's the only file you need. The first start makes two folders next to `docker
 
 In Pangolin, add a public HTTPS resource such as `vin.example.com`:
 
-- **Target:** the new site, `http`, `127.0.0.1`, port `8080`
+- **Target:** the new site, `http`, `tesla-unicorn-finder`, port `8080`
 - **Authentication:** Pangolin's own login (platform SSO) **on**. A PIN, password or shared link isn't enough, because those don't say who someone is.
 - **Rules:** none
 
@@ -99,7 +94,7 @@ Friends need a user on your Pangolin with access to this resource. Open the page
 
 Claude can't pass a login page, so its connector gets an address of its own, such as `vin-mcp.example.com`. That port only answers `/mcp`, so its key can't open the page.
 
-1. In Pangolin, add a second public HTTPS resource with **target** `127.0.0.1`, port `8081`. Turn platform SSO off and **header authentication on**, with a username and a long random password. No rules.
+1. In Pangolin, add a second public HTTPS resource with **target** `http`, `tesla-unicorn-finder`, port `8081`. Turn platform SSO off and **header authentication on**, with a username and a long random password. No rules.
 2. On the page, under **Accounts**, press **Let Claude use my accounts**.
 3. In Claude, add a custom connector with the address `https://vin-mcp.example.com/mcp`. Choose **API key**, set **Send as** to **Authorization (no prefix)**, and paste this as the key:
 
@@ -139,7 +134,7 @@ Edit `want` in `config/config.json`. It's read again on the next page load. Anyt
 | `paint`, `paint_maybe`, `seats` | Colors: blue, gray, silver, black, white, red, brown, green. Seats: black, white, tan, gray. |
 | `states_out` | States to leave out, like `["AK", "HI"]` |
 
-Other settings: `stop_at_cents` is each account's monthly stop, never above 990. `listen`, `web_port` and `connector_port` need a restart.
+Other settings: `stop_at_cents` is each account's monthly stop, never above 990. `web_port` and `connector_port` need a restart.
 
 ## What Claude can call
 

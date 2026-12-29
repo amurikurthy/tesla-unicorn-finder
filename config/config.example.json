@@ -1,5 +1,4 @@
 {
-  "listen": "127.0.0.1",
   "web_port": 8080,
   "connector_port": 8081,
   "stop_at_cents": 900,
