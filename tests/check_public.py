@@ -23,5 +23,7 @@ for name in subprocess.check_output(["git", "ls-files"], text=True, cwd=fakes.Pa
                 except V.BadVin:
                     pass
         bad += [f"{name}:{n}: {what}" for what, rx in RULES if rx.search(line)]
+if not re.fullmatch(r"\d+\.\d+\.\d+\s*", (fakes.Path(__file__).parent.parent / "app/VERSION").read_text()):
+    bad.append("app/VERSION: not a version number")
 print("\n".join(bad) or "Nothing private found.")
 sys.exit(bool(bad))
