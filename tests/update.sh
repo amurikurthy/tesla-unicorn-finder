@@ -42,9 +42,10 @@ wants
 id=$(rpc list_found_cars "{\"vin\":\"$vin\"}" | grep -o '\\"id\\": [0-9]*' | head -1 | grep -o '[0-9]*')
 web -o /dev/null http://127.0.0.1:8080/edit --data-urlencode "csrf=$csrf" -d car="$id" -d price=16500
 web http://127.0.0.1:8080/answer --data-urlencode "csrf=$csrf" -d car="$id" -d answer=yes -d reasons=price -d words=Sample | grep -q "Interested: price. Sample"
+web http://127.0.0.1:8080/note --data-urlencode "csrf=$csrf" -d car="$id" -d memo=Remember | grep -q Remember
 run "$new"
 wants
 back=$(rpc list_found_cars "{\"vin\":\"$vin\"}")
-for x in '\"now\": 16500' '\"ad_said\": 19000' '\"note\": \"Sample\"' '\"answer\": \"yes\"'; do grep -qF "$x" <<< "$back" || { echo "Lost in a restart: $x"; exit 1; }; done
+for x in '\"now\": 16500' '\"ad_said\": 19000' '\"note\": \"Sample\"' '\"answer\": \"yes\"' '\"own_note\": \"Remember\"'; do grep -qF "$x" <<< "$back" || { echo "Lost in a restart: $x"; exit 1; }; done
 docker rm -f finder >/dev/null
 echo "Updated from $old to $new with everything kept."

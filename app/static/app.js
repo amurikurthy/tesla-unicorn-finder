@@ -110,9 +110,33 @@
     slot(car, form);
   };
 
+  // -- a note to yourself
+  const note = (car) => {
+    const form = $("note").content.firstElementChild.cloneNode(true), box = form.elements.memo;
+    box.value = car.dataset.memo;
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const body = new URLSearchParams(new FormData(form)), was = box.value;
+      body.set("car", JSON.parse(car.dataset.car).id);
+      let out;
+      try { out = await (await fetch("/note", { method: "POST", body })).json(); } catch { out = { problem: "That wasn't saved. Copy your note, reload the page and try again." }; }
+      if (out.problem) {  // what was typed stays on the screen
+        const p = form.querySelector("[role=alert]") || form.appendChild(document.createElement("p"));
+        p.className = "notice bad"; p.setAttribute("role", "alert"); p.textContent = out.problem; box.value = was;
+        return;
+      }
+      car.dataset.memo = out.memo;
+      car.querySelectorAll("[data-do=note]").forEach((b) => { b.textContent = out.memo || "Add note"; b.title = out.memo || "Add a note"; b.classList.toggle("none", !out.memo); });
+      strip(car);
+    });
+    form.addEventListener("keydown", (ev) => { if (ev.key === "Escape") strip(car); });
+    slot(car, form);
+    box.focus();
+  };
+
   // -- sorting and filtering
   const cars = list ? [...list.querySelectorAll(".car")] : [], num = (v) => parseFloat(String(v).replace(/[$,\s]/g, "")) * (/k\s*$/i.test(v) ? 1000 : 1);
-  const heads = list ? [...list.querySelectorAll("[data-sort]")] : [], TEXT = ["name", "paint", "interior", "site"], DOWN = ["mcu", "computer"];
+  const heads = list ? [...list.querySelectorAll("[data-sort]")] : [], TEXT = ["name", "paint", "interior", "site", "memo"], DOWN = ["mcu", "computer"];
   let down = false;
   const count = () => {
     const n = cars.filter((c) => !c.hidden).length, all = `${cars.length} car${cars.length === 1 ? "" : "s"}`;
@@ -124,7 +148,7 @@
     for (const c of cars) {
       const d = c.dataset;
       c.hidden = !c.classList.contains("editing") && !(mine(d.answer) && (f.status === "all" || (f.status === "over") === +d.status > 1) && (!f.trim || d.trim === f.trim) && (isNaN(top) || (d.price !== "" && +d.price <= top)) && (isNaN(far) || (d.miles !== "" && +d.miles <= far)) &&
-        (!f.market || d.market.split("|").includes(f.market)) && words.every((w) => d.text.includes(w)));
+        (!f.market || d.market.split("|").includes(f.market)) && words.every((w) => d.text.includes(w) || d.memo.toLowerCase().includes(w)));
     }
     const v = (c) => c.dataset[f.sort], by = (a, b) => (TEXT.includes(f.sort) ? v(a).localeCompare(v(b), undefined, { numeric: true }) : v(a) - v(b)), turn = down !== DOWN.includes(f.sort);  // the newest computer first
     [...cars].sort((a, b) => (v(a) === "") - (v(b) === "") || (turn ? by(b, a) : by(a, b))).forEach((c) => list.append(c));  // unknown always comes last
@@ -156,6 +180,8 @@
       if (hit?.dataset.copy) return copy(hit);
       if (hit?.dataset.do === "edit") return edit(car, hit.dataset.focus);
       if (hit?.dataset.do === "cancel") return shut(car);
+      if (hit?.dataset.do === "note") return note(car);
+      if (hit?.dataset.do === "close") return strip(car);
       if (hit?.dataset.answer) {
         const back = hit.getAttribute("aria-pressed") === "true", answer = back ? "" : hit.dataset.answer;
         if (await send(car, answer)) { if (back) strip(car); else ask(car, answer); }

@@ -102,12 +102,12 @@ def _far(c):
 
 VIEWS = ("table", "cards")
 # (key the column sorts by, heading, what it stands for, class). The facts that tell cars apart, the person's answer, then Claude's
-COLUMNS = (("order", "#", "Best match", "n"), ("name", "Car", "", ""), (None, "VIN", "", ""), ("site", "Found on", "Every site it's listed on", ""), ("price", "Price", "", "n"), ("miles", "Miles", "", "n"), ("away", "Location", "", ""),
+COLUMNS = (("order", "#", "Best match", "n"), ("name", "Car", "", ""), (None, "VIN", "", ""), ("site", "Found on", "Every site it's listed on", "site"), ("price", "Price", "", "n"), ("miles", "Miles", "", "n"), ("away", "Location", "", "place"),
            ("paint", "Paint", "", "paint"), ("interior", "Seats", "", "seats"), ("mcu", "Screen", "Touchscreen computer", "mcu"), ("computer", "Computer", "Autopilot computer", "computer"), ("fsd", "FSD", "Full Self-Driving, bought", "yn"),
            ("sc", "Free SC", "Free Supercharging", "yn"), ("pc", "Conn.", "Premium Connectivity", "yn"), ("photo", "Photo", "Whether a photo of the car's software screen was read", "yn photo"), ("title", "Title", "Title status", "title"),
-           ("status", "Status", "Whether it's still for sale, and the day that was checked", ""), ("call", "Recommendation", "", ""), ("answer", "You", "Your answer", ""))
+           ("status", "Status", "Whether it's still for sale, and the day that was checked", ""), ("call", "Recommendation", "", ""), ("answer", "You", "Your answer", ""), ("memo", "My notes", "Your own notes, apart from your answer", ""))
 SORTS = (("order", "Best match"), ("price", "Price"), ("miles", "Miles"), ("away", "Distance"), ("added", "Newest"), ("call", "Recommendation"), ("answer", "Your answer"), ("name", "Car"), ("paint", "Paint"), ("interior", "Seats"),
-         ("mcu", "Touchscreen"), ("computer", "Autopilot computer"), ("fsd", "FSD"), ("sc", "Free Supercharging"), ("pc", "Connectivity"), ("photo", "Screen photo"), ("title", "Title"), ("status", "Status"), ("site", "Found on"))
+         ("mcu", "Touchscreen"), ("computer", "Autopilot computer"), ("fsd", "FSD"), ("sc", "Free Supercharging"), ("pc", "Connectivity"), ("photo", "Screen photo"), ("title", "Title"), ("status", "Status"), ("site", "Found on"), ("memo", "My notes"))
 ANSWERS = {"yes": "Interested", "no": "Not interested"}
 WHY = (("price", "Price"), ("color", "Color"), ("miles", "Miles"), ("options", "Options"), ("location", "Location"), ("condition", "Condition"))
 # Everything about a car that can be corrected: (field, label, kind)
@@ -142,7 +142,8 @@ def _templates(me):
     csrf = f'<input type="hidden" name="csrf" value="{e(me["csrf"])}"><input type="hidden" name="car">'
     return f"""<template id="edit"><form method="post" action="/edit" class="edit" autocomplete="off">{csrf}<p class="hint">Empty means unknown. Claude leaves what you set alone.</p><div class="fields">{"".join(_field(*f) for f in EDITS)}</div>
 <p class="act"><button name="do" value="save">Save</button><button type="button" class="plain" data-do="cancel">Cancel</button></p></form></template>
-<template id="why"><form class="why">{csrf}<b></b><span class="chips">{"".join(f'<label><input type="checkbox" name="reasons" value="{k}">{t}</label>' for k, t in WHY)}</span><input name="words" maxlength="300" placeholder="Note" aria-label="Note"><button>Save</button><button type="button" class="plain" data-do="undo">Undo</button></form></template>"""
+<template id="why"><form class="why">{csrf}<b></b><span class="chips">{"".join(f'<label><input type="checkbox" name="reasons" value="{k}">{t}</label>' for k, t in WHY)}</span><input name="words" maxlength="300" placeholder="Note" aria-label="Note"><button>Save</button><button type="button" class="plain" data-do="undo">Undo</button></form></template>
+<template id="note"><form class="why note">{csrf}<label><b>My notes</b> <span class="hint">Only a note to yourself, not an answer.</span><textarea name="memo" rows="3" maxlength="2000"></textarea></label><button>Save</button><button type="button" class="plain" data-do="close">Cancel</button></form></template>"""
 
 
 def found(me, cars, view="table", claude_in=False, **kw):
@@ -186,7 +187,7 @@ def _data(c):
             "paint": str(ad.get("paint") or "").lower(), "interior": str(ad.get("interior") or "").lower(), "mcu": M.computer(ad.get("mcu")), "computer": M.computer(ad.get("computer")), "fsd": yn("fsd"), "sc": yn("free_supercharging"),
             "pc": yn("premium_connectivity"), "photo": yn("screen_checked"), "title": "" if not ad.get("title_status") else {"yes": 0, "no": 1}.get(_state(c, "title"), 1), "status": {"for sale": 0, None: 1, "sold": 2, "gone": 3}[ad.get("status")], "site": str(ad.get("marketplace") or "").lower(), "answer": {"yes": 0, None: 1, "no": 2}[c["answer"]], "trim": ad.get("trim"), "market": "|".join(x for a in ad.get("ads") or [ad] for x in (a.get("marketplace"), a.get("via")) if x),
             "text": " ".join(str(x) for x in (c["title"], c["vin"], ad.get("paint"), ad.get("interior"), ad.get("location"), ad.get("seller"), ad.get("options"), ad.get("note"), c["words"]) if x).lower(),
-            "car": json.dumps({"id": c["id"], "reasons": c["reasons"], "words": c["words"] or "", **{k: {True: "yes", False: "no", None: ""}.get(v, v) if not isinstance(v, int) or isinstance(v, bool) else v
+            "memo": c["memo"] or "", "car": json.dumps({"id": c["id"], "reasons": c["reasons"], "words": c["words"] or "", **{k: {True: "yes", False: "no", None: ""}.get(v, v) if not isinstance(v, int) or isinstance(v, bool) else v
                                                                                                  for k, v in ((f[0], c["vin"] if f[0] == "vin" else ad.get(f[0])) for f in EDITS)}}, ensure_ascii=False)}
     return " ".join(f'data-{k}="{e(v)}"' for k, v in data.items()) + (" hidden" if c["answer"] == "no" or ad.get("status") in ("sold", "gone") else "")
 
@@ -237,13 +238,19 @@ def _more(me, c):
     act = f'<p class="act">{_links(ad)}{check}<button type="button" class="plain" data-do="edit">Edit</button></p>'
     ad_ = ad.get("status_news")
     wrong += f'<p class="differs">{icon("warn")} You set this car to {STATUS[ad["status"]][1].lower()}. Since then an ad says {STATUS[ad_][1].lower()}, checked {e(iso(ad["checked"]))}. Edit the status if that\'s right.</p>' if ad_ else ""
-    return wrong + _twins(me, c), fit, yours + act, give
+    memo = f'<div class="mine"><h3>My notes</h3>{_memo(c)}</div>'
+    return wrong + _twins(me, c), fit, yours + act + memo, give
 
 
 def _copy(c):
     if not c["vin"]:
         return '<button type="button" class="add" data-do="edit" data-focus="vin">Add VIN</button>'
     return f'<button type="button" class="vin" data-copy="{e(c["vin"])}" title="Copy VIN" aria-label="Copy VIN {e(c["vin"])}"><span>{e(c["vin"])}</span></button>'
+
+
+def _memo(c):
+    """The person's note, or the way to write one. A click opens it to read whole and change."""
+    return f'<button type="button" class="memo{"" if c["memo"] else " none"}" data-do="note" title="{e(c["memo"]) or "Add a note"}">{e(c["memo"]) or "Add note"}</button>'
 
 
 def _answers(c):
@@ -285,7 +292,7 @@ def _row(me, c, n):
 {cell("price", "n price", f"${ad['price']:,}{arrow}" if ad.get("price") is not None else no)}{cell("miles", "n miles", f"{ad['miles']:,}<span class=unit> mi</span>" if ad.get("miles") is not None else no)}{cell("location", "place", (e(ad.get("location")) or no) + away, ad.get("location"))}
 {cell("paint", "paint", e(ad.get("paint")) or no, ad.get("paint"))}{cell("interior", "seats", e(ad.get("interior")) or no, ad.get("interior"))}{cell("mcu", "mcu", f"MCU{mcu}" if mcu else no, ad.get("mcu"))}{cell("computer", "computer", f"{'AP' if float(hw) < 3 else 'HW'}{hw}" if hw else no, ad.get("computer"))}
 {cell("fsd", "yn", _yn(ad.get("fsd")))}{cell("free_supercharging", "yn", _yn(ad.get("free_supercharging")))}{cell("premium_connectivity", "yn", _yn(ad.get("premium_connectivity")))}{cell("screen_checked", "yn photo", _yn(ad.get("screen_checked")))}
-{cell("title_status", "title", title, ad.get("title_status"))}{cell("status", "status", status, f"Last checked {iso(ad['checked'])}" if ad.get("checked") else "")}{cell("call", "rec", f'<span class="{look}">{words}</span>')}<td class="you">{_answers(c)}<button type="button" class="pen" data-do="edit" aria-label="Edit this car" title="Edit this car">{PEN}</button></td></tr>
+{cell("title_status", "title", title, ad.get("title_status"))}{cell("status", "status", status, f"Last checked {iso(ad['checked'])}" if ad.get("checked") else "")}{cell("call", "rec", f'<span class="{look}">{words}</span>')}<td class="you">{_answers(c)}<button type="button" class="pen" data-do="edit" aria-label="Edit this car" title="Edit this car">{PEN}</button></td><td class="notes">{_memo(c)}</td></tr>
 <tr class="detail" id="d{c["id"]}" hidden><td colspan="{len(COLUMNS)}"><div class="more">{wrong}<div class="first">{_look(ad)}<div>{_call(ad)}{act}</div></div><div class="two"><div><h3>How it measures up</h3>{fit}{_checks(m)}</div><div><h3>What the ad says</h3>{_ad_facts(c)}</div></div>{give}</div></td></tr></tbody>"""
 
 

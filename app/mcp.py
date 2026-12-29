@@ -50,17 +50,18 @@ TOOLS = [
      "Leave out anything the ad doesn't say, and never guess. The same VIN or link again updates that car and keeps old prices with their dates. Without a VIN, a car whose details clearly fit one on the list updates that one. "
      "The answer's cars say for each what happened, under result, which fields the person set by hand and stay theirs, under kept, and which cars it could be the same as, under maybe_same_as. "
      "A car seen again needs only its id or link, and its price. One whose ad is over needs only its id or link, and its status. The day is noted by itself, and gone cars stay on the list. "
-     "Whether the person is interested is theirs alone and can't be set here.",
+     "Whether the person is interested, and their own notes, are theirs alone and can't be set here.",
      {**S(cars={"type": "array", "items": CAR, "minItems": 1, "maxItems": 50}), "required": ["cars"]}, False),
     ("check_cars", "Before opening ads: which of these cars are on the list already? Send up to 100 search results at once, each with whatever it shows: a VIN, a link, or details such as year, trim, miles, price, place and paint. "
      "Nothing is saved. Answers come in the same order. known means it's on the list, maybe means it could be one of the cars named, very likely so when known_by says details, so look before you skip it, new means it isn't there. "
      "For a known car that's still for sale, record that by sending save_found_cars just its id, and its price.",
      {**S(cars={"type": "array", "minItems": 1, "maxItems": 100, "items": {"type": "object", "properties": {k: CAR["properties"][k] for k in ("vin", "link", "year", "model", "trim", "miles", "price", "location", "paint", "interior")}}}), "required": ["cars"]}, True),
     ("list_found_cars", "The want list, and cars found in ads, best match first. Each comes with everything the person entered on the page: their answer (yes is interested, no is not) with reasons and note, "
+     "own_note, a note to themselves such as a call to make, which is no feedback on the car, "
      "and the fields they corrected with what the ad said. Before a search, ask for what the person changed since the last one, with the now of the last answer. "
      "One car comes with every check against the want list, several come without them unless full is true.",
      S(vin=STR, id={"type": "integer"}, link=D("An ad's address, to see whether that car is on the list"),
-       changed_since=D("Only cars the person answered or corrected since then, like 2026-12-29 or 2026-12-29T14:00:00Z"),
+       changed_since=D("Only cars the person answered, corrected or wrote a note on since then, like 2026-12-29 or 2026-12-29T14:00:00Z"),
        answered={"type": "boolean", "description": "true for only the cars the person answered, false for only the ones they haven't"},
        answer={"type": "string", "enum": ["yes", "no"], "description": "Only the cars they gave this answer. Cars answered no are left out unless you ask for them"},
        to_recheck={"type": "integer", "description": "Instead of the above: this many cars still for sale whose ads were checked longest ago, with every ad's link and nothing else"},
@@ -170,7 +171,7 @@ def _car(c, full):
     """A car for Claude, without what's empty, and short unless it's asked for whole."""
     stamp = lambda ts: datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if ts else None
     out = {k: c[k] for k in ("id", "vin", "title", "vin_problem", "miles_away", "miles_rough", "added_by")}
-    out.update(added=stamp(c["added"])[:10], person={"answer": c["answer"], "reasons": c["reasons"], "note": c["words"], "answered": stamp(c["answered"]), "corrected": c["by_hand"], "last_change": stamp(c["touched"])},
+    out.update(added=stamp(c["added"])[:10], person={"answer": c["answer"], "reasons": c["reasons"], "note": c["words"], "answered": stamp(c["answered"]), "own_note": c["memo"], "corrected": c["by_hand"], "last_change": stamp(c["touched"])},
                maybe_same_as=[o["id"] for o in c["maybe"]], prices=c["prices"] if full or len(c["prices"]) > 1 else [],
                ad={k: v for k, v in c["ad"].items() if v not in (None, []) and (full or k != "ads" or len(v) > 1)}, home=c["home"],
                match=c["match"] if full else {k: c["match"][k] for k in ("level", "headline")})

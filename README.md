@@ -13,6 +13,7 @@ It was made for the cars that could have come with **free Supercharging that tra
 - **One row per car.** The same ad is always the same car. Without a VIN, ads are compared by year, trim, colors, miles and place. When it's clear, the ads share a row. When it isn't, both stay and are marked **Same car?**, and you decide.
 - **You can fix anything.** The pencil in a row, or a double click, makes every field editable. What you set stays, whatever Claude saves later.
 - **Interested or not.** One click in the row, with a reason and a note if you like. Claude can read your answers, and can't change them.
+- **Your own notes.** The last column is for notes to yourself, like a call to make. A note isn't an answer: it hides nothing and doesn't change the ranking. Claude can read it, and can't change it.
 - **Ranked by what you want.** Claude keeps the list of what you're looking for. Tell Claude, and there's no form to fill in. Green is good, orange is a concern, gray is unknown.
 - **What the VIN already says.** Model, year, and for a 2016 or 2017 Model S about when it was built, so you can see which cars are early enough for SC01 before you spend a check on them.
 
@@ -131,7 +132,7 @@ Tell Claude: your town, years, trims, must-haves, colors, states to leave out, a
 | `list_found_cars` | Cars, best match first, with everything you entered, and the want list. |
 | `set_want_list` | Replace the want list. |
 
-Everything on the page can be read through `list_found_cars`: your answers with reasons and notes, what you corrected and what the ad said, price history, and cars that are gone. It can return one car (`vin`, `id` or `link`), only what you changed since a time (`changed_since`), only answered cars (`answered`, `answer`), or the ads checked longest ago (`to_recheck`).
+Everything on the page can be read through `list_found_cars`: your answers with reasons and notes, your own notes (`own_note`), what you corrected and what the ad said, price history, and cars that are gone. It can return one car (`vin`, `id` or `link`), only what you changed since a time (`changed_since`), only answered cars (`answered`, `answer`), or the ads checked longest ago (`to_recheck`).
 
 Fields for `save_found_cars`. Each car needs a `vin`, or the ad's `link` when it shows none. Anything the ad doesn't say should be left out:
 `vin`, `id` (a car's number, to update that one), `vin_from`, `year`, `model`, `trim`, `paint`, `interior`, `options`, `autopilot`, `fsd`, `free_supercharging`, `premium_connectivity`, `computer`, `mcu`, `screen_checked` (whether a photo of the software screen was read), `title_status`, `accidents`, `miles`, `price`, `seller`, `location` ("City, ST"), `marketplace`, `seen_on` (a site that only copies the ad), `link`, `status` ("for sale", "sold", "gone" or "couldn't check"), `found`, `seen`, `note`, `call` ("look it up" or "skip it"), `why`, `not_a_match` (true needs a `why`, and puts the car near the bottom).

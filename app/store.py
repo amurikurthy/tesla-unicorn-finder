@@ -47,6 +47,8 @@ STEPS = ["""
     CREATE TABLE pair(a INTEGER, b INTEGER, say TEXT, PRIMARY KEY(a, b));
     DROP TABLE found;
     DROP TABLE prices;
+""", """
+    ALTER TABLE car ADD COLUMN memo TEXT;
 """]
 
 
@@ -265,7 +267,7 @@ class Store:
             self.save()
 
     # -- cars found in ads. `ad` holds what was read, `mine` what a person set by hand on the page, which always wins.
-    # answer, reasons and words are a person's own verdict, and nothing Claude saves ever touches them
+    # answer, reasons and words are a person's own verdict, memo is a note to themselves that says nothing about it, and nothing Claude saves ever touches them
     def _one(self, sql, *args):
         return self.db.execute("SELECT * FROM car WHERE " + sql, args).fetchone()
 
@@ -413,8 +415,9 @@ class Store:
         if b["vin"]:
             self.db.execute("INSERT OR IGNORE INTO known VALUES(?,?)", ("vin:" + b["vin"], keep))
         last = b if (b["answered"] or 0) > (a["answered"] or 0) else a
-        self.db.execute("UPDATE car SET vin=?, ad=?, mine=?, added=?, updated=?, answer=?, reasons=?, words=?, answered=?, touched=? WHERE id=?",
-                        (a["vin"], json.dumps(ad), json.dumps(mine), min(a["added"], b["added"]), time.time(), last["answer"], last["reasons"], last["words"], last["answered"], max(a["touched"] or 0, b["touched"] or 0) or None, keep))
+        self.db.execute("UPDATE car SET vin=?, ad=?, mine=?, added=?, updated=?, answer=?, reasons=?, words=?, answered=?, touched=?, memo=? WHERE id=?",
+                        (a["vin"], json.dumps(ad), json.dumps(mine), min(a["added"], b["added"]), time.time(), last["answer"], last["reasons"], last["words"], last["answered"], max(a["touched"] or 0, b["touched"] or 0) or None,
+                         "\n".join(dict.fromkeys(x for x in (a["memo"], b["memo"]) if x)) or None, keep))
 
     def edit(self, cid, changes):
         """What a person set by hand: {field: value or None}. Setting a field back to what the ad said hands it back to Claude. Returns (id, whether two cars became one)."""
@@ -483,6 +486,12 @@ class Store:
                                    (answer, json.dumps(list(reasons) if answer else []), words if answer else None, now, now, cid)).rowcount:
                 raise Problem("That car isn't on the list any more.")
 
+    def note(self, cid, memo):
+        """A person's note to themselves on a car. It isn't an answer, so it changes nothing else."""
+        with self.lock, self.db:
+            if not self.db.execute("UPDATE car SET memo=?, touched=? WHERE id=?", (memo or None, time.time(), cid)).rowcount:
+                raise Problem("That car isn't on the list any more.")
+
     def found(self, vin=None, cid=None, link=None):
         """Every car, or the ones with this VIN, id or ad link."""
         with self.lock:
@@ -495,7 +504,7 @@ class Store:
                 ad, mine = json.loads(r["ad"]), json.loads(r["mine"])
                 out.append({"id": r["id"], "vin": r["vin"], "ad": shown(ad, mine), "by_hand": {k: {"now": v, "ad_said": ad.get(k)} for k, v in mine.items() if k == "vin" or k not in HIDDEN},
                             "added_by": r["added_by"], "added": r["added"], "touched": r["touched"], "prices": prices.get(r["id"], []), "maybe": self.maybe(r["id"]) if r["id"] in paired else [],
-                            "answer": r["answer"], "reasons": json.loads(r["reasons"]), "words": r["words"], "answered": r["answered"]})
+                            "answer": r["answer"], "reasons": json.loads(r["reasons"]), "words": r["words"], "answered": r["answered"], "memo": r["memo"]})
             return out
 
     # -- Claude's connector

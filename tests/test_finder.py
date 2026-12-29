@@ -319,6 +319,22 @@ class ByHand(Case):
         sv.store.answer(cid, None)
         self.assertEqual((sv.found()[0]["answer"], sv.found()[0]["reasons"]), (None, []))
 
+    def test_a_note_is_not_an_answer(self):
+        sv = self.service()
+        a, b = sv.save_found({"vin": GOOD, "price": 5}, "x")["id"], sv.save_found({"vin": PLAIN, "price": 4}, "x")["id"]
+        sv.store.answer(b, "yes", ["price"], "Nice"), sv.store.note(b, "Mine")
+        before = [(c["id"], c["match"]["order"], c["answer"], c["words"]) for c in sv.found()]
+        sv.store.note(a, "Call for a photo")
+        self.assertEqual([(c["id"], c["match"]["order"], c["answer"], c["words"]) for c in sv.found()], before)
+        sv.save_found({"id": a, "memo": "x", "own_note": "x", "note": "From the ad"}, "Claude")
+        sv.store.answer(a, "no"), sv.store.answer(a, None), sv.store.hand_back(a)  # the note stays through all of it
+        self.assertEqual({c["id"]: c["memo"] for c in sv.found()}, {a: "Call for a photo", b: "Mine"})
+        c = sv.save_found({"link": "https://example.com/z", "price": 6}, "x")["id"]
+        sv.store.note(c, "Ask about the title"), sv.edit(c, {"vin": GOOD})
+        self.assertEqual(sv.found(cid=a)[0]["memo"], "Call for a photo\nAsk about the title")  # two rows become one, and neither note is lost
+        with self.assertRaises(S.Problem):
+            sv.store.note(99, "x")
+
     def test_status(self):
         sv = self.service()
         cid = sv.save_found({"vin": GOOD, "price": 9000, "link": "https://example.com/1", "seen": "2026-12-01"}, "x")["id"]
@@ -403,6 +419,15 @@ class Upgrades(Case):
         db.execute("INSERT INTO answers(at,person,account,vin,step,status,body,said) VALUES(1,?,'Main',?,'lookup',403,'null','x')", (ANN, GOOD))
         db.commit(), db.close()
 
+    def test_from_version_2_1(self):
+        self.write({"want_list": WANT})
+        os.makedirs(self.d)
+        db = S.upgrade(self.d + "/cars.db", S.STEPS[:4])
+        db.execute("INSERT INTO car(vin,ad,mine,added,updated,answer,reasons,words,answered,touched) VALUES(?,?,?,1,1,'yes','[\"price\"]','Nice',2,2)", (GOOD, json.dumps({"price": 9, "found": "2026-12-01", "seen": "2026-12-01", "ads": []}), '{"price": 8}'))
+        db.commit(), db.close()
+        c, = self.service().found()
+        self.assertEqual((c["vin"], c["ad"]["price"], c["answer"], c["reasons"], c["words"], c["memo"]), (GOOD, 8, "yes", ["price"], "Nice", None))
+
     def test_links_from_before_are_known(self):
         self.version_one()
         db = sqlite3.connect(self.d + "/cars.db")
@@ -420,7 +445,7 @@ class Upgrades(Case):
         self.assertEqual((st.want(), st.connector()), (self.CARRIED, self.OLD["connector"]))
         self.assertEqual(self.config(), {**{k: v for k, v in self.OLD.items() if k not in S.GONE}, "want_list": self.CARRIED})  # the keys are gone from the file, and nothing else is
         self.assertEqual({r[0] for r in st.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}, {"car", "price", "known", "pair", "sqlite_sequence"})
-        copy = [f for f in os.listdir(self.d) if ".before-4-" in f]
+        copy = [f for f in os.listdir(self.d) if f".before-{len(S.STEPS)}-" in f]
         self.assertEqual(len(copy), 1)
         old = sqlite3.connect(f"{self.d}/{copy[0]}")
         self.assertEqual(old.execute("SELECT vin FROM cars").fetchall(), [(PLAIN,)])
@@ -617,7 +642,7 @@ class Site(Case):
         for x in ("61,234", "$18,000", "down $1,000", "Red", ">eBay</a>", GOOD, "For sale", 'aria-label="Drawing in the car&#x27;s paint color"'.replace("&#x27;", "'")):
             self.assertIn(x, line)
         self.assertRegex(line, r"<small>1\d\d mi away</small>")
-        self.assertRegex(line, r'<td class="rec" data-cell="call"><span class="good">Look it up</span></td><td class="you">.*</td></tr>\s*$')  # the last thing in the row, with their answer
+        self.assertRegex(line, r'<td class="rec" data-cell="call"><span class="good">Look it up</span></td><td class="you">.*</td><td class="notes">.*</td></tr>\s*$')  # the last thing in the row, with their answer
         self.assertIn(" hidden>", detail)
         for x in ("Fits.", "How it measures up", "Drawing, not a photo.", "Open SC01 Check", "Real photos and ad on eBay"):
             self.assertIn(x, detail)
@@ -656,16 +681,17 @@ class Site(Case):
         given = {k: values.get(k, "yes" if kind == "yn" else f"my {k}") for k, label, kind in P.EDITS}
         self.assertEqual(self.ask("POST", "/edit", {"csrf": self.csrf(), "car": cid, **given})[0], 303)
         self.ask("POST", "/answer", {"csrf": self.csrf(), "car": cid, "answer": "no", "reasons": "price", "words": "my words"})
+        self.assertEqual(json.loads(self.ask("POST", "/note", {"csrf": self.csrf(), "car": cid, "memo": "my own\r\nnote"})[1]), {"memo": "my own\nnote"})
         asked = [dict(answer="no"), dict(answered=True), dict(changed_since="2020-01-01"), dict(vin=GOOD), dict(id=cid), dict(link="https://example.com/x"), dict(dismissed=True)]
         for args in asked:
             car, = self.tool("list_found_cars", **args)["cars"]
             back = {**car["ad"], "vin": car["vin"]}
             self.assertEqual({k: back.get(k) for k in given}, {k: True if v == "yes" else v for k, v in given.items()}, args)
-            self.assertEqual({k: car["person"][k] for k in ("answer", "reasons", "note")}, {"answer": "no", "reasons": ["price"], "note": "my words"})
+            self.assertEqual({k: car["person"][k] for k in ("answer", "reasons", "note", "own_note")}, {"answer": "no", "reasons": ["price"], "note": "my words", "own_note": "my own\nnote"})
             self.assertEqual(car["person"]["corrected"]["price"], {"now": 12345, "ad_said": 20000})
             for more in ("title", "miles_away", "match", "added", "ad"):
                 self.assertTrue(more in car or more == "miles_away", more)
-        columns = {"site": "marketplace", "order": "match", "name": "title", "away": "location", "sc": "free_supercharging", "pc": "premium_connectivity", "photo": "screen_checked", "title": "title_status", "answer": "person", None: "vin"}
+        columns = {"site": "marketplace", "order": "match", "name": "title", "away": "location", "sc": "free_supercharging", "pc": "premium_connectivity", "photo": "screen_checked", "title": "title_status", "answer": "person", "memo": "person", None: "vin"}
         for key, *_ in P.COLUMNS:
             self.assertTrue(columns.get(key, key) in car or columns.get(key, key) in car["ad"], key)
         self.assertEqual([p["price"] for p in self.tool("list_found_cars", id=cid)["cars"][0]["prices"]], [20000])  # the ads' own prices, not the one set by hand
@@ -705,6 +731,30 @@ class Site(Case):
         self.assertEqual([say(answer="x")[0], say(answer="yes", car=99)[0], self.ask("POST", "/answer", {"car": cid, "answer": "yes"})[0]], [400, 400, 409])
         self.assertIsNone(self.web.RequestHandlerClass.svc.found()[0]["answer"])
 
+    def test_my_notes(self):
+        self.let_in()
+        cid = self.save(price=5)["id"]
+        self.assertIn('<td class="notes"><button type="button" class="memo none" data-do="note" title="Add a note">Add note</button></td></tr>', self.ask("GET", "/")[1])
+        since = self.tool("list_found_cars", changed_since="2020-01-01")
+        self.assertEqual(since["count"], 0)
+        x = 'Call <b>them</b> "today"'
+        self.assertEqual(json.loads(self.ask("POST", "/note", {"csrf": self.csrf(), "car": cid, "memo": x})[1]), {"memo": x})
+        for path in ("/", "/?view=cards"):
+            page = self.ask("GET", path)[1]
+            self.assertIn("Call &lt;b&gt;them&lt;/b&gt;", page)
+            self.assertNotIn("<b>them", page)
+            self.assertNotRegex(page, f'id="c{cid}" [^>]* hidden>')
+        car, = self.tool("list_found_cars", changed_since=since["now"])["cars"]
+        self.assertEqual({k: v for k, v in car["person"].items() if k != "last_change"}, {"own_note": x})  # a note, and no answer
+        self.assertEqual(self.tool("list_found_cars", answered=True)["count"], 0)
+        self.tool("save_found_cars", cars=[{"id": cid, "own_note": "changed", "memo": "changed"}])
+        self.start()
+        self.assertEqual(self.tool("list_found_cars")["cars"][0]["person"]["own_note"], x)
+        self.assertEqual(self.ask("POST", "/note", {"csrf": "x", "car": cid, "memo": ""})[0], 409)
+        self.assertEqual(self.ask("POST", "/note", {"csrf": self.csrf(), "car": 99, "memo": "x"})[0], 400)
+        self.ask("POST", "/note", {"csrf": self.csrf(), "car": cid, "memo": "  "})
+        self.assertIsNone(self.web.RequestHandlerClass.svc.found()[0]["memo"])
+
     def test_same_or_not_on_the_page(self):
         a, b = self.save(vin=None, link="https://example.com/1", year=2016, trim="90D", paint="Red", miles=50100, location="Reno, NV", model="Model S")["id"], self.save(vin=PLAIN, trim="90D", miles=50000, location="Reno, NV")["id"]
         page = self.ask("GET", "/")[1]
@@ -732,7 +782,7 @@ class Site(Case):
     def test_forms_from_elsewhere_are_refused(self):
         self.save()
         for h in ({"Origin": "https://evil.example"}, {"Sec_Fetch_Site": "cross-site"}):
-            for path in ("/answer", "/edit", "/same"):
+            for path in ("/answer", "/note", "/edit", "/same"):
                 self.assertEqual(self.ask("POST", path, {"car": 1, "answer": "no", "price": 5, "csrf": self.csrf()}, **h)[0], 403)
         self.ask("POST", "/edit", {"car": 1, "price": 5, "csrf": self.csrf("Bob")})
         self.assertEqual(self.web.RequestHandlerClass.svc.found()[0]["by_hand"], {})
@@ -785,7 +835,7 @@ class Site(Case):
                 for path in ("/", "/connector", "/api/found", "/nothing", "/mcp/"):
                     st, page, _ = self.ask("GET", path, who=who, Authorization=auth)
                     self.assertEqual((st, GOOD in page), (403, False), (auth, who, path))
-                for path in ("/answer", "/edit", "/same", "/connector"):
+                for path in ("/answer", "/note", "/edit", "/same", "/connector"):
                     self.assertEqual(self.ask("POST", path, {"csrf": self.csrf(), "vin": GOOD, "on": "1", "do": "off"}, who=who, Authorization=auth)[0], 403)
         self.assertEqual(self.config()["people"], people)
         self.assertEqual(self.rpc("ping")[0], 200)

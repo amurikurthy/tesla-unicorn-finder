@@ -249,7 +249,7 @@ class Web(Claude, Base):
             many = {}
         f = {k: v[0] for k, v in many.items()}
         if not hmac.compare_digest(f.get("csrf", "").encode(), svc.store.csrf(pid).encode()):
-            return self.send(409, {"problem": "That page was out of date. Reload it and try again."}) if path == "/answer" else self.go("/", "That page was out of date. Try again.", "bad")
+            return self.send(409, {"problem": "That page was out of date. Reload it and try again."}) if path in ("/answer", "/note") else self.go("/", "That page was out of date. Try again.", "bad")
         num = lambda k: int(f[k]) if re.fullmatch(r"\d{1,12}", f.get(k, "")) else 0
         back = path if path == "/connector" else f"/#c{num('car')}" if num("car") else "/"
         try:
@@ -259,6 +259,13 @@ class Web(Claude, Base):
                         raise Problem("Pick interested or not interested.")
                     svc.store.answer(num("car"), f["answer"] or None, [x for x in many.get("reasons", []) if x in REASONS], P.words(f.get("words"), 300) or None)
                     return self.send(200, {"say": P.verdict(svc.store.found(cid=num("car"))[0])})
+                except Problem as e:
+                    return self.send(400, {"problem": str(e)})
+            if path == "/note":
+                try:
+                    memo = re.sub(r"[^\S\n]+", " ", re.sub(r"[\x00-\x09\x0b-\x1f\x7f]", " ", f.get("memo", "").replace("\r\n", "\n"))).strip()[:2000]
+                    svc.store.note(num("car"), memo)
+                    return self.send(200, {"memo": memo})
                 except Problem as e:
                     return self.send(400, {"problem": str(e)})
             if path == "/edit":
