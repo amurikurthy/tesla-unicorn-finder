@@ -1,0 +1,28 @@
+{
+  "listen": "127.0.0.1",
+  "web_port": 8080,
+  "connector_port": 8081,
+  "stop_at_cents": 900,
+  "want": {
+    "home": "",
+    "models": ["Model S", "Model X"],
+    "years": [],
+    "trims": [],
+    "performance_cars": true,
+    "free_supercharging": true,
+    "fsd_bought": false,
+    "premium_connectivity": false,
+    "computers": [],
+    "price": 0,
+    "price_top_car": 0,
+    "top_car_trims": [],
+    "top_car_miles": 0,
+    "paint": [],
+    "paint_maybe": [],
+    "seats": [],
+    "states_out": []
+  },
+  "connector": {"person": null},
+  "people": {},
+  "accounts": []
+}

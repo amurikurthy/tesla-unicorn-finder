@@ -1,0 +1,8 @@
+__pycache__/
+/config/*
+!/config/config.example.json
+/data/
+*.db
+*.key
+*.before-*
+.env*
