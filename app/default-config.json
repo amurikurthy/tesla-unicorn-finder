@@ -1,7 +1,5 @@
 {
   "web_port": 8080,
-  "connector_port": 8081,
-  "stop_at_cents": 900,
   "want": {
     "home": "",
     "models": ["Model S", "Model X"],
@@ -23,7 +21,5 @@
   },
   "connector": {"person": null},
   "people": {},
-  "accounts": [],
-  "preferences": {},
-  "tesla_keys": {}
+  "preferences": {}
 }

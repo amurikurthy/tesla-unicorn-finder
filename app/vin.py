@@ -11,7 +11,6 @@ _MAKERS = {"5YJ": "United States", "7SA": "United States", "7G2": "United States
 _MODELS = {"S": "Model S", "3": "Model 3", "X": "Model X", "Y": "Model Y", "C": "Cybertruck", "R": "Roadster"}
 _PLANTS = {"F": "Fremont, California", "A": "Austin, Texas", "C": "Shanghai, China", "B": "Berlin, Germany",
            "P": "Palo Alto, California", "N": "Reno, Nevada"}
-IMAGE_MODEL = {"Model S": "ms", "Model X": "mx", "Model 3": "m3", "Model Y": "my"}
 
 
 class BadVin(ValueError):
@@ -67,16 +66,15 @@ def built_about(d):
             return mid - slack, mid + slack
 
 
-def could_have_sc01(d, built=None, trim=None):
-    """(yes, maybe or no, why): whether a car like this could have come with free Supercharging that transfers. Only a record confirms it."""
+def could_have_sc01(d, trim=None):
+    """(yes, maybe or no, why): whether a car like this could have come with free Supercharging that transfers. Only Tesla's record, as a VIN check shows it, confirms it."""
     if d["model"] not in ("Model S", "Model X"):
         return "no", "It only came with Model S and Model X"
     if trim and re.fullmatch(r"40", trim):
         return "maybe", "A 40 couldn't Supercharge unless it was upgraded"
-    lo, hi = (built, built) if built else built_about(d)
-    say = f"Built {built:%b} {built.day}, {built.year}" if built else (
-        f"Built about {lo:%b %Y} to {hi:%b %Y}, going by its serial number" if lo and hi else f"Built before about {hi:%b %Y}, going by its serial number" if hi else
-        f"Built after about {lo:%b %Y}, going by its serial number" if lo else f"A {d['year']}")
+    lo, hi = built_about(d)
+    say = (f"Built about {lo:%b %Y} to {hi:%b %Y}, going by its serial number" if lo and hi else f"Built before about {hi:%b %Y}, going by its serial number" if hi else
+           f"Built after about {lo:%b %Y}, going by its serial number" if lo else f"A {d['year']}")
     if hi and hi <= SC01_END or not (lo or hi) and d["year"] and d["year"] <= 2016:
         if trim in ("60", "60D") and (d["year"] or 0) <= 2014:
             return "maybe", say + ". An early 60 only had it if Supercharging was added"
@@ -86,6 +84,6 @@ def could_have_sc01(d, built=None, trim=None):
     return "maybe", say + ", right around the cutoff"
 
 
-def too_old_for_fsd(d, built=None):
-    hi = built or built_about(d)[1]
+def too_old_for_fsd(d):
+    hi = built_about(d)[1]
     return d["model"] in ("Model S", "Model X") and bool((d["year"] and d["year"] <= 2015) or (hi and hi < FSD_START))

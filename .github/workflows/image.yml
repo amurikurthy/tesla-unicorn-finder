@@ -29,7 +29,6 @@ jobs:
 
       - name: Tests
         run: |
-          pip install -q cryptography==50.0.1
           cd tests
           python check_public.py
           python -W ignore -m unittest -v

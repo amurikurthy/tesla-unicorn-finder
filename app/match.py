@@ -1,9 +1,8 @@
-"""How a car measures up against one person's want list. Tesla's record wins over the ad; unknown stays unknown."""
+"""How a car measures up against one person's want list, from its ad and its VIN. Unknown stays unknown."""
 import csv
 import math
 import os
 import re
-from datetime import date
 
 import vin as V
 
@@ -86,66 +85,51 @@ def distance(home, place):
 
 
 # -- the match
-def match(want, ad, vin, rep):
-    """{checks, call, ...}. States: yes, claimed (only the ad says so), maybe, unknown, no."""
+def match(want, ad, vin):
+    """{checks, headline, ...}. States: yes, claimed (only the ad says so), maybe, unknown, no."""
     try:
         d = V.decode(vin)
     except V.BadVin:
         d = {}
-    v = {x["key"]: x for x in rep["verdicts"]} if rep else {}
-    facts = dict(map(tuple, rep["facts"])) if rep else {}
-    out = []
+    out, t = [], trim(ad.get("trim"))
 
     def add(key, label, state, text, must=False):
         out.append({"key": key, "label": label, "state": state, "text": text, "must": must})
 
-    def perk(key, label, claim):
-        said, rec = ad.get(claim), v.get(key, {}).get("status")
-        if rec == "yes":
-            add(key, label, "yes", "On Tesla's record", True)
-        elif rec == "no":
-            add(key, label, "no", "Tesla's record: " + v[key]["answer"][0].lower() + v[key]["answer"][1:], True)
-        elif said is True:
-            add(key, label, "claimed", "The ad says so" + (", and Tesla's record doesn't settle it" if rep else ", so Tesla's record has to confirm it"), True)
-        elif said is False:
-            add(key, label, "no", "The ad says no", True)
-        else:
-            add(key, label, "unknown", "Tesla's record doesn't settle it" if rep else "Only Tesla's record can settle it", True)
+    def perk(key, label):
+        said = ad.get(key)
+        add(key, label, *{True: ("claimed", "The ad says so, and a VIN check can confirm it"), False: ("no", "The ad says no")}.get(said, ("unknown", "Only a VIN check can settle it")), True)
 
     if want.get("free_supercharging"):
-        perk("supercharging", "Free Supercharging", "free_supercharging")
-        if d and v.get("supercharging", {}).get("status") != "yes":
-            state, why = V.could_have_sc01(d, _day(facts.get("Built")), trim(facts.get("Trim")) or trim(ad.get("trim")))
-            add("could", "Build date", state, why, True)
+        perk("free_supercharging", "Free Supercharging")
+        if d:
+            add("built", "Build date", *V.could_have_sc01(d, t), True)
     if want.get("fsd_bought"):
-        if d and v.get("fsd", {}).get("status") != "yes" and V.too_old_for_fsd(d, _day(facts.get("Built"))):
+        if d and V.too_old_for_fsd(d):
             add("fsd", "FSD, bought", "no", "Built before the Autopilot computer that FSD needs" + (", though the ad claims it" if ad.get("fsd") else ""), True)
         else:
-            perk("fsd", "FSD, bought", "fsd")
+            perk("fsd", "FSD, bought")
     if want.get("premium_connectivity"):
-        perk("connectivity", "Premium Connectivity", "premium_connectivity")
+        perk("premium_connectivity", "Premium Connectivity")
     if want.get("computers"):
-        rec, said = computer(v.get("computer", {}).get("answer")) if v.get("computer", {}).get("status") == "info" else None, computer(ad.get("computer"))
-        got = rec or said
+        got = computer(ad.get("computer"))
         if not got:
-            add("computer", "Autopilot computer", "unknown", "Neither the ad nor the VIN says" if not rep else "Not in Tesla's record", True)
+            add("computer", "Autopilot computer", "unknown", "The ad doesn't say", True)
         else:
-            ok = got in [computer(x) for x in want["computers"]] or float(got) > max(float(computer(x)) for x in want["computers"])
-            add("computer", "Autopilot computer", "yes" if ok else "no", f"Hardware {got}" + ("" if rec else ", the ad says"), True)
-    mcu = {"VC01": "3", "VC00": "2"}.get(next((i["code"] for g in rep["equipment"] for i in g["items"] if i["code"] in ("VC00", "VC01")), "")) if rep else None
-    mcu, said = mcu or computer(ad.get("mcu")), not mcu
+            ok = [computer(x) for x in want["computers"]]
+            add("computer", "Autopilot computer", "yes" if got in ok or float(got) > max(map(float, ok)) else "no", f"Hardware {got}, the ad says", True)
+    mcu = computer(ad.get("mcu"))
     if mcu:
-        add("mcu", "Touchscreen", "maybe" if mcu == "1" else "yes", f"MCU{mcu}" + (", a swap you can do" if mcu == "1" else "") + (", the ad says" if said else ""))
-    model, year = d.get("model") or ad.get("model"), (rep or {}).get("year") or d.get("year") or ad.get("year")
+        add("mcu", "Touchscreen", "maybe" if mcu == "1" else "yes", f"MCU{mcu}" + (", a swap you can do" if mcu == "1" else "") + ", the ad says")
+    model, year = d.get("model") or ad.get("model"), d.get("year") or ad.get("year")
     if want.get("models"):
         add("model", "Model", "unknown" if not model else "yes" if model in want["models"] else "no", str(model or "Unknown"), True)
     if want.get("years"):
         add("year", "Year", "unknown" if not year else "yes" if str(year) in map(str, want["years"]) else "no", str(year or "Unknown"), True)
-    t = trim(facts.get("Trim")) or trim(ad.get("trim"))
     if t and t.startswith("P") and want.get("performance_cars") is False:
         add("trim", "Trim", "no", f"{t}, a performance car", True)
     elif want.get("trims"):  # a P90D counts as a 90D for someone who takes performance cars
-        add("trim", "Trim", "unknown" if not t else "yes" if t in want["trims"] or t.lstrip("P") in want["trims"] else "no", t or str(facts.get("Trim") or ad.get("trim") or "Not stated"))
+        add("trim", "Trim", "unknown" if not t else "yes" if t in want["trims"] or t.lstrip("P") in want["trims"] else "no", t or str(ad.get("trim") or "Not stated"))
     price, miles = ad.get("price"), ad.get("miles")
     if want.get("price"):
         top = want.get("price_top_car") or 0
@@ -160,12 +144,12 @@ def match(want, ad, vin, rep):
         else:
             add("price", "Price", "no", f"${price:,}, over your limit")
     if want.get("paint") or want.get("paint_maybe"):
-        raw = facts.get("Paint") or ad.get("paint")
+        raw = ad.get("paint")
         s = shade(raw)
         add("paint", "Paint", "unknown" if not s else "yes" if s in (want.get("paint") or []) else "maybe" if s in (want.get("paint_maybe") or []) else "no",
             (str(raw) if raw else "Not stated") + (", at the right price" if s in (want.get("paint_maybe") or []) and s not in (want.get("paint") or []) else ""))
     if want.get("seats"):
-        raw = next((x for x in (facts.get("Interior"), facts.get("Seats"), ad.get("interior")) if shade(x, True)), None) or ad.get("interior")
+        raw = ad.get("interior")
         s = shade(raw, True)
         add("seats", "Seats", "unknown" if not s else "yes" if s in want["seats"] else "no", str(raw or "Not stated"))
     if want.get("states_out") and state_of(ad.get("location")) in want["states_out"]:
@@ -181,25 +165,13 @@ def match(want, ad, vin, rep):
 
     n = {k: sum(c["state"] == k for c in out) for k in ("yes", "claimed", "maybe", "unknown", "no")}
     bad, must_bad = [c for c in out if c["state"] == "no"], [c for c in out if c["state"] == "no" and c["must"]]
-    open_ = [c for c in out if c["state"] in ("unknown", "claimed") and c["must"]]
-    names = lambda cs: ", ".join(c["label"] for c in cs)
-    if not bad and not open_ and rep:
-        level, head = "checks-out", "Checks out on everything you want" if not n["unknown"] and not n["maybe"] else "Checks out on every must-have"
-    elif must_bad:
-        level, head = "no", ("Doesn't check out: " if rep else "Not a match: ") + names(bad)
+    names = ", ".join(c["label"] for c in bad)
+    if must_bad:
+        rank, level, head = 2, "no", "Not a match: " + names
     elif bad:
-        level, head = "near", "Close, but not on: " + names(bad)
-    elif rep:
-        level, head = "open", "Nothing wrong, but still open: " + names(open_)
+        rank, level, head = 1, "near", "Close, but not on: " + names
     else:
-        level, head = "good", "Good match so far"
-    rank = {"checks-out": 0, "good": 1, "open": 2, "near": 3, "no": 4}[level]
+        rank, level, head = 0, "good", "Good match so far"
     return {"level": level, "headline": head, "checks": out, "counts": n, "total": len(out),
             "order": rank * 10000 + len(must_bad) * 1000 + len(bad) * 100 + n["unknown"] * 2 - n["yes"] - n["claimed"]}
 
-
-def _day(text):
-    try:
-        return date.fromisoformat(str(text)[:10])
-    except ValueError:
-        return None

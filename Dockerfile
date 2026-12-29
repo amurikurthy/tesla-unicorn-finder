@@ -1,7 +1,6 @@
 FROM python:3.13-slim
 LABEL org.opencontainers.image.title="Tesla Unicorn Finder" \
-      org.opencontainers.image.description="Look up used Teslas by VIN with your own Tesla developer account"
-RUN pip install --no-cache-dir --disable-pip-version-check cryptography==50.0.1
+      org.opencontainers.image.description="A private database of used Teslas found in ads, ranked by what you want"
 COPY app/ /app/
 ARG BUILD=
 RUN printf '%s' "$BUILD" > /app/BUILD && python -m compileall -q /app
