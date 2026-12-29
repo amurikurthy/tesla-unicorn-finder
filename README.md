@@ -22,7 +22,7 @@ It was made for the cars that could have come with SC01: Model S from 2012 and M
 
 ## It has to sit behind a login
 
-The app has no login of its own. It believes the `Remote-User`, `Remote-Email` and `Remote-Name` headers from the proxy in front of it, so **nothing but that proxy may reach it**. The compose file here does that: the app listens on 127.0.0.1 inside the Pangolin container's network, and no port is published. Don't publish one, and don't set `listen` to `0.0.0.0` on a network you share with other containers.
+The app has no login of its own. It believes the `Remote-User`, `Remote-Email` and `Remote-Name` headers from the proxy in front of it, so **nothing but that proxy may reach it**. The compose file below does that: the app listens on 127.0.0.1 inside the Pangolin container's network, and no port is published. Don't publish one, and don't set `listen` to `0.0.0.0` on a network you share with other containers.
 
 Until a login is in front of it, every page refuses to open. If you ever switch the login off on the page's address, anyone could pretend to be you.
 
@@ -39,20 +39,51 @@ You need a server with Docker, a [Pangolin](https://docs.pangolin.net) server on
 
 ### 2. The container
 
-```
-tesla-unicorn-finder/
-  config/   config.json is made here on the first start
-  data/     saved cars
-  docker/   docker-compose.yml
+1. In Pangolin, add a site of the Pangolin CLI kind. It gives you an ID and a secret.
+2. Make a folder called `tesla-unicorn-finder` with a `docker` folder inside it. Copy this into `docker/docker-compose.yml`, then fill in your Pangolin address, the ID and the secret:
+
+```yaml
+# tesla-unicorn-finder/docker/docker-compose.yml
+name: tesla-unicorn-finder
+services:
+  # Shares tesla-unicorn-finder-pangolin-cli's network and listens on 127.0.0.1 there, so only Pangolin can reach it
+  tesla-unicorn-finder:
+    image: ghcr.io/amurikurthy/tesla-unicorn-finder:latest
+    container_name: tesla-unicorn-finder
+    restart: always
+    network_mode: "service:tesla-unicorn-finder-pangolin-cli"
+    environment:
+      - TZ=Etc/UTC
+    volumes:
+      - ../config:/config                                  # config.json: accounts and settings
+      - ../data:/data                                      # saved cars, and the key that locks the accounts
+    depends_on:
+      tesla-unicorn-finder-pangolin-cli:
+        condition: service_started
+        restart: true
+
+  # Pangolin CLI as a site. No ports are published
+  tesla-unicorn-finder-pangolin-cli:
+    image: fosrl/pangolin-cli
+    container_name: tesla-unicorn-finder-pangolin-cli
+    restart: always
+    environment:
+      - PANGOLIN_ENDPOINT=https://pangolin.example.com
+      - SITE_ID=
+      - SITE_SECRET=
+
+networks:
+  default:
+    name: tesla-unicorn-finder
 ```
 
-1. Put [`docker/docker-compose.yml`](docker/docker-compose.yml) in the `docker` folder.
-2. In Pangolin, add a site of the Pangolin CLI kind. Put its ID and secret, and your Pangolin address, in the compose file.
 3. Start it from the `docker` folder:
 
 ```
 docker compose up -d
 ```
+
+That's the only file you need. The first start makes two folders next to `docker`: `config` with `config.json` in it, and `data` for the saved cars.
 
 ### 3. The page's address
 
@@ -83,6 +114,8 @@ Pangolin checks the key, and the app checks it again: it remembers the first key
 Not tested yet: whether Pangolin passes the `Authorization` header on to the app. Its open source middleware leaves that header alone. If the connector says no key arrived, that's why.
 
 ## Update
+
+From the `docker` folder:
 
 ```
 docker compose pull && docker compose up -d
