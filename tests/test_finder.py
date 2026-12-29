@@ -10,9 +10,11 @@ import time
 import unittest
 import urllib.parse
 
-from fakes import EARLY, GOOD, LATE, PLAIN, SUV, THREE, WANT
+from fakes import EARLY, GOOD, LATE, PLAIN, SUV, THREE, WANT, make
 import main
 import match as M
+import pages as P
+import same
 import store as S
 import vin as V
 import wants
@@ -27,7 +29,7 @@ class Case(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.c, self.d = self.tmp.name + "/config", self.tmp.name + "/data"
         os.makedirs(self.c)
-        self.write({"want": WANT, "web_port": 0})
+        self.write({"want_list": WANT, "web_port": 0})
 
     def write(self, cfg):
         with open(self.c + "/config.json", "w") as f:
@@ -66,65 +68,75 @@ class Rules(Case):
         self.assertEqual(m["level"], "good")
 
     def test_match_levels(self):
-        ad = {"trim": "100D", "price": 24000, "miles": 50000, "paint": "Deep Blue", "interior": "Black"}
-        self.assertEqual(M.match(WANT, ad, GOOD)["headline"], "Good match so far")
-        self.assertEqual(M.match(WANT, ad, EARLY)["headline"], "Not a match: FSD, bought, Year")
-        self.assertEqual({c["key"]: c["state"] for c in M.match(WANT, {**ad, "free_supercharging": True, "fsd": False}, GOOD)["checks"] if c["key"] in ("free_supercharging", "fsd")}, {"free_supercharging": "claimed", "fsd": "no"})
-        self.assertEqual(M.match(WANT, {**ad, "trim": "P100D"}, GOOD)["level"], "no")
-        self.assertEqual(M.match(WANT, {**ad, "price": 31000}, GOOD)["level"], "near")
-        self.assertEqual(M.match(WANT, ad, LATE)["level"], "no")
+        ad = {"trim": "100D", "price": 35000, "miles": 25000, "paint": "Red Multi-Coat", "interior": "Tan"}
+        judge = lambda vin=GOOD, **k: M.match(WANT, {**ad, **k}, vin)
+        self.assertEqual(judge()["headline"], "Good match so far")
+        self.assertEqual(judge(EARLY)["headline"], "Not a match: FSD, bought, Year")
+        self.assertEqual({c["key"]: c["state"] for c in judge(free_supercharging=True, fsd=False)["checks"] if c["key"] in ("free_supercharging", "fsd")}, {"free_supercharging": "claimed", "fsd": "no"})
+        self.assertEqual([judge(trim="P100D")["level"], judge(price=41000)["level"], judge(LATE)["level"]], ["no", "near", "no"])
         self.assertEqual({c["key"] for c in M.match({}, {}, GOOD)["checks"]}, set())
-        st = lambda **k: {c["key"]: c["state"] for c in M.match(WANT, {**ad, **k}, GOOD)["checks"]}
-        self.assertEqual([st(computer=x)["computer"] for x in ("HW1", "HW2", "HW2.5", "HW3", "Hardware 4", "AP 2.0")], ["no", "no", "yes", "yes", "yes", "no"])
-        self.assertEqual([st(mcu=x)["mcu"] for x in ("MCU1", "MCU2")], ["maybe", "yes"])
-        self.assertEqual([st(title_status=x)["title"] for x in ("Clean", "Rebuilt", "Salvage", "Not clean", "")], ["yes", "no", "no", "no", "unknown"])
-        self.assertEqual([st(accidents=x)["accidents"] for x in ("None", "No accidents reported", "Front-end damage", "0")], ["yes", "yes", "no", "yes"])
-        self.assertEqual([st(paint=x)["paint"] for x in ("Midnight Silver Metallic", "Silver", "Obsidian Black", "Red Multi-Coat")], ["yes", "unknown", "maybe", "no"])
-        self.assertEqual(st(interior="Tan, black headliner")["seats"], "no")
-        self.assertEqual(st(location="Honolulu, HI").get("place"), "no")
+        st = lambda key, **k: {c["key"]: c["state"] for c in judge(**k)["checks"]}.get(key)
+        self.assertEqual([st("computer", computer=x) for x in ("HW1", "HW2", "HW2.5", "HW3", "Hardware 4", "AP 2.0")], ["no", "no", "yes", "yes", "yes", "no"])
+        self.assertEqual([st("mcu", mcu=x) for x in ("MCU1", "MCU2")], ["maybe", "yes"])
+        self.assertEqual([st("title", title_status=x) for x in ("Clean", "Rebuilt", "Salvage", "Not clean", "")], ["yes", "no", "no", "no", "unknown"])
+        self.assertEqual([st("paint", paint=x) for x in ("Red Multi-Coat", "Silver", "Sequoia Green", "Deep Blue")], ["yes", "unknown", "maybe", "no"])
+        self.assertEqual([st("price", price=x) for x in (31000, 31001, 36001)], ["yes", "yes", "no"])
+        free = {k: v for k, v in WANT.items() if not k.startswith(("price", "top_car"))}  # no limits set, so price and miles count against nobody
+        m = M.match(free, {**ad, "price": 90000, "miles": 300000}, GOOD)
+        self.assertEqual((m["level"], [c for c in m["checks"] if c["key"] in ("price", "miles")]), ("good", []))
+        self.assertEqual((st("seats", interior="Black, gray headliner"), st("place", location="Billings, MT")), ("no", "no"))
+
+    def test_accident_wording(self):
+        for said, state in (("None", "yes"), ("none reported (AutoCheck)", "yes"), ("No accidents or damage reported", "yes"), ("clean history", "yes"), ("Clean Carfax", "yes"), ("0", "yes"), ("1 owner, no accidents", "yes"),
+                            ("Front-end damage", "no"), ("accident reported (AutoCheck), though the dealer says clean Carfax", "no"), ("No accidents, minor hail damage", "no"), ("None reported (repainted after damage)", "no"),
+                            ("", "unknown"), (None, "unknown"), ("Not stated", "unknown"), ("unknown", "unknown")):
+            self.assertEqual(M.accidents(said), state, said)
 
     def test_distance(self):
         self.assertAlmostEqual(M.distance("Springfield, IL", "Chicago, Illinois"), 178, delta=8)
         self.assertIsNone(M.distance("Springfield, IL", "Nowhereville, ZZ"))
         self.assertIsNone(M.distance("", "Chicago, IL"))
         self.assertEqual(M._town("St. Louis, MO"), M._town("Saint Louis, Missouri"))
+        for place in ("West Chester, OH", "Liberty Township, OH", "Mt. Prospect, IL", "Ft Worth, TX", "New York, NY", "Washington, D.C.", "Chicago IL"):
+            self.assertIsNotNone(M.distance("Springfield, IL", place), place)
+        self.assertAlmostEqual(M.rough_distance("Springfield, IL", "Nowhereville, OH"), 365, delta=40)
+        self.assertIsNone(M.rough_distance("Springfield, IL", "somewhere"))
 
 
 class Found(Case):
-    AD = {"vin": GOOD, "trim": "100D", "price": "$21,500", "miles": "58k", "paint": "Blue", "interior": "Black", "location": "Chicago, IL", "marketplace": "Craigslist",
+    AD = {"vin": GOOD, "trim": "100D", "price": "$21,500", "miles": "58k", "paint": "Red", "interior": "Tan", "location": "Chicago, IL", "marketplace": "Craigslist",
           "link": "https://example.com/ad/1", "found": "2026-12-01", "seen": "2026-12-01", "call": "look it up", "why": "Right trim and color."}
 
     def test_add_update_and_price_history(self):
         sv = self.service()
-        self.assertEqual(sv.save_found(self.AD, "Claude")[1], "added")
-        self.assertEqual(sv.save_found({"vin": GOOD, "price": 19900, "seen": "2026-12-09", "marketplace": "eBay", "link": "https://example.com/ad/2"}, "Claude")[1], "updated")
+        self.assertEqual(sv.save_found(self.AD, "Claude")["did"], "added")
+        self.assertEqual(sv.save_found({"vin": GOOD, "price": 19900, "seen": "2026-12-09", "marketplace": "eBay", "link": "https://example.com/ad/2"}, "Claude")["did"], "updated")
         c = sv.found()[0]
         self.assertEqual((c["ad"]["price"], c["ad"]["miles"], c["ad"]["trim"], c["ad"]["found"], c["ad"]["seen"]), (19900, 58000, "100D", "2026-12-01", "2026-12-09"))
         self.assertEqual([p["price"] for p in c["prices"]], [21500, 19900])
         self.assertEqual([x["marketplace"] for x in c["ad"]["ads"]], ["Craigslist", "eBay"])
         self.assertAlmostEqual(c["miles_away"], 178, delta=8)
+        sv.save_found({"vin": GOOD, "location": "Nowhereville, OH", "accidents": True, "screen_checked": True, "something_new": 1}, "Claude")
+        c = sv.found()[0]
+        self.assertEqual((c["miles_rough"], c["ad"]["accidents"], c["ad"]["screen_checked"]), (True, "Reported", True))
+        self.assertGreater(c["miles_away"], 300)
 
     def test_bad_vin_is_flagged_not_dropped(self):
         sv = self.service()
         wrong = GOOD[:-1] + ("1" if GOOD[-1] != "1" else "2")
-        self.assertIn("check digit", sv.save_found({"vin": wrong}, "x")[2])
+        self.assertIn("check digit", sv.save_found({"vin": wrong}, "x")["problem"])
         self.assertTrue(sv.found()[0]["vin_problem"])
 
     def test_refuses_bad_links_and_values(self):
         sv = self.service()
-        for bad in ({"link": "javascript:alert(1)"}, {"link": "data:text/html,x"}, {"price": "cheap"}, {"fsd": "yes"}, {"found": "yesterday"}, {"call": "buy it"}, {"miles": -5}):
+        for bad in ({"link": "javascript:alert(1)"}, {"link": "data:text/html,x"}, {"price": "cheap"}, {"fsd": "yes"}, {"found": "yesterday"}, {"call": "buy it"}, {"miles": -5}, {"screen_checked": "yes"}, {"status": "maybe"}, {"id": "7"}, {"id": 7}):
             with self.assertRaises(S.Problem, msg=bad):
                 sv.save_found({"vin": GOOD, **bad}, "x")
 
-    def test_best_match_first_and_dismiss(self):
+    def test_best_match_first(self):
         sv = self.service()
         sv.save_found({"vin": THREE, "price": 9000}, "x"), sv.save_found({"vin": LATE}, "x"), sv.save_found(self.AD, "x")
         self.assertEqual(sv.found()[0]["vin"], GOOD)
-        sv.store.dismiss(GOOD, True)
-        sv.save_found(self.AD, "x")
-        self.assertNotIn(GOOD, [c["vin"] for c in sv.found()])
-        sv.save_found({"vin": GOOD, "dismissed": False}, "x")
-        self.assertIn(GOOD, [c["vin"] for c in sv.found()])
 
     def test_collector_shape(self):
         sv = self.service()
@@ -140,45 +152,211 @@ class Found(Case):
         self.assertEqual([(c["vin"], c["match"]["headline"]) for c in sv.found()][1], (GOOD, "Not a match"))
         sv.save_found({"vin": GOOD, "not_a_match": False, "price": 9000}, "x")
         self.assertEqual(sv.found()[0]["vin"], GOOD)
+        sv.save_found({"vin": PLAIN, "price": 9000}, "x"), sv.save_found({"vin": GOOD, "call": "skip it"}, "x")
+        self.assertEqual([c["vin"] for c in sv.found()], [PLAIN, GOOD, LATE])  # one to skip comes after the ones that fit as well
+
+
+class SameCar(unittest.TestCase):
+    """Two ads, one car? A wrong yes hides a car, so an unclear case has to stay a maybe."""
+    ONE = {"model": "Model S", "year": 2016, "trim": "90D", "paint": "Midnight Silver Metallic", "interior": "Black", "miles": 72410, "location": "Chicago, IL"}
+
+    def said(self, vin=None, **k):
+        return same.compare(same.facts(self.ONE), same.facts({**self.ONE, **k}, vin))
+
+    def test_the_same_car_worded_differently(self):
+        for k in ({}, {"paint": "gray"}, {"paint": "dark gray"}, {"interior": "black leather"}, {"miles": 73100}, {"location": "Evanston, IL"}, {"trim": "90D AWD"}, {"interior": None}, {"price": 5}, {"seller": "B"},
+                  {"location": None}, {"location": None, "interior": None}):
+            self.assertEqual(self.said(**k), "same", k)
+
+    def test_unknown_is_not_a_difference_but_not_proof_either(self):
+        for k in ({"paint": None}, {"trim": None}, {"year": None}, {"miles": 75000}, {"interior": None, "miles": 73100}, {"location": None, "miles": 73100}, {"miles": None}, {"trim": "90"}, {"paint": "silver metallic, light silver"},
+                  {"location": "Denver, CO"}):
+            self.assertEqual(self.said(**k), "maybe", k)
+        self.assertEqual(same.compare(same.facts({**self.ONE, "mcu": "MCU1"}), same.facts({**self.ONE, "mcu": "MCU2"})), "maybe")  # a swapped part
+
+    def test_a_known_conflict_is_another_car(self):
+        for k in ({"trim": "100D"}, {"interior": "white"}, {"paint": "red"}, {"year": 2017}, {"model": "Model X"}, {"miles": 90000}, {"location": "Denver, CO", "miles": 73000}, {"miles": None, "location": None}):
+            self.assertEqual(self.said(**k), "no", k)
+        self.assertEqual(self.said(vin=SUV), "no")
+        self.assertEqual(same.compare(same.facts({}), same.facts({})), "no")
+
+    def test_links(self):
+        key = same.link_key
+        for a, b in (("https://www.facebook.com/marketplace/item/123456/?ref=search&tracking=x", "https://m.facebook.com/marketplace/item/123456"), ("https://www.ebay.com/itm/2016-Tesla/287820000001?hash=item4&_trkparms=z", "https://ebay.com/itm/287820000001"),
+                     ("http://dealer.example/car/9/?utm_source=x#photos", "https://www.dealer.example/car/9")):
+            self.assertEqual(key(a), key(b))
+        self.assertNotEqual(key("https://dealer.example/car?id=1"), key("https://dealer.example/car?id=2"))
+        self.assertEqual([key(x) for x in (None, "", "nonsense", "http://[bad")], [None] * 4)
+
+
+class NoVin(Case):
+    CAR = {**SameCar.ONE, "price": 19000, "link": "https://example.com/fb/1", "marketplace": "Facebook"}
+
+    def test_a_car_without_a_vin(self):
+        sv = self.service()
+        with self.assertRaisesRegex(S.Problem, "link"):
+            sv.save_found({"year": 2016, "price": 1}, "x")
+        a = sv.save_found(self.CAR, "x")
+        self.assertEqual((a["vin"], a["problem"], a["did"]), (None, None, "added"))
+        b = sv.save_found({"link": self.CAR["link"] + "?utm_source=x", "price": 18000, "trim": "75D"}, "x")  # the same ad, whatever else changed
+        self.assertEqual((b["id"], b["did"], b["by"]), (a["id"], "updated", "link"))
+        c = sv.save_found({**self.CAR, "link": "https://example.com/other/5", "trim": "75D", "price": 17000}, "x")  # the same car on another site
+        self.assertEqual((c["id"], c["by"]), (a["id"], "details"))
+        d = sv.save_found({"vin": PLAIN, "link": self.CAR["link"]}, "x")  # its VIN turns up in the ad
+        self.assertEqual((d["id"], d["did"], d["vin"]), (a["id"], "updated", PLAIN))
+        car, = sv.found()
+        self.assertEqual(([p["price"] for p in car["prices"]][-1], len(car["ad"]["ads"])), (17000, 2))
+
+    def test_an_unclear_one_is_kept_and_flagged(self):
+        sv = self.service()
+        a = sv.save_found(self.CAR, "x")
+        b = sv.save_found({**self.CAR, "link": "https://example.com/other/5", "paint": None}, "x")
+        self.assertEqual((b["did"], b["maybe"]), ("added", [a["id"]]))
+        self.assertEqual([c["maybe"][0]["id"] for c in sv.found()].count(a["id"]), 1)
+        sv.store.settle(a["id"], b["id"], False)
+        sv.save_found({"link": "https://example.com/other/5", "price": 5}, "x")
+        self.assertEqual([c["maybe"] for c in sv.found()], [[], []])  # a no stays a no
+        self.assertEqual(sv.store.settle(b["id"], a["id"], True), a["id"])
+        self.assertEqual(len(sv.found()), 1)
+
+    def test_two_that_fit_equally_well_are_never_guessed_between(self):
+        sv = self.service()
+        a, b = sv.save_found({**self.CAR, "vin": PLAIN, "model": "Model S"}, "x"), sv.save_found({**self.CAR, "vin": make("5YJSZ9Z2", "G", "F", 160001), "link": "https://example.com/2"}, "x")
+        self.assertEqual((a["maybe"], b["maybe"]), ([], []))  # two VINs are two cars
+        c = sv.save_found({**self.CAR, "link": "https://example.com/3"}, "x")
+        self.assertEqual((c["did"], sorted(c["maybe"])), ("added", sorted([a["id"], b["id"]])))
+
+    def test_two_vins_never_become_one(self):
+        sv = self.service()
+        a = sv.save_found({"vin": PLAIN, **self.CAR}, "x")
+        b = sv.save_found({"vin": GOOD, "link": self.CAR["link"]}, "x")  # the same ad shows another VIN now
+        self.assertEqual((b["did"], b["maybe"], len(sv.found())), ("added", [a["id"]], 2))
+        with self.assertRaisesRegex(S.Problem, "different VINs"):
+            sv.store.settle(a["id"], b["id"], True)
+        with self.assertRaisesRegex(S.Problem, "another VIN"):
+            sv.save_found({"id": a["id"], "vin": SUV}, "x")
+
+    def test_looking_before_opening_an_ad(self):
+        sv = self.service()
+        with_vin = sv.save_found({"vin": PLAIN, **self.CAR, "screen_checked": True}, "x")["id"]
+        card = {"year": 2016, "trim": "90D", "miles": "72k", "price": 18500, "location": "Chicago, IL", "link": "https://elsewhere.example/7"}
+        self.assertEqual([(r["is"], [c["id"] for c in r["cars"]]) for r in map(sv.check, (card, {**card, "miles": 72410, "paint": "gray"}))], [("maybe", [with_vin])] * 2)  # an ad without a VIN, and a car on the list with one
+        self.assertEqual((sv.check({"link": self.CAR["link"]})["is"], sv.check({"vin": PLAIN})["known_by"], sv.check({**card, "trim": "75D"})["is"]), ("known", "vin", "new"))
+        no_vin = sv.save_found({"year": 2017, "trim": "100D", "paint": "Red", "miles": 51234, "location": "Reno, NV", "link": "https://example.com/r"}, "x")["id"]
+        got = sv.check({"vin": GOOD, "trim": "100D", "paint": "red", "miles": 51300, "location": "Reno, NV"})  # and the other way round
+        self.assertEqual((got["is"], [c["id"] for c in got["cars"]]), ("maybe", [no_vin]))
+        self.assertEqual({k: v for k, v in sv.check({"vin": PLAIN})["cars"][0].items() if k in ("price", "status", "screen_checked")}, {"price": 19000, "status": "for sale", "screen_checked": True})
+        self.assertEqual(len(sv.found()), 2)  # nothing was saved
+
+
+class ByHand(Case):
+    def test_what_a_person_sets_stays(self):
+        sv = self.service()
+        cid = sv.save_found({"vin": GOOD, "price": 20000, "miles": 50000, "paint": "Red", "fsd": True, "link": "https://example.com/1", "marketplace": "eBay"}, "Claude")["id"]
+        sv.edit(cid, {"price": "$18,500", "paint": "", "fsd": "no", "note": "Called them"})
+        r = sv.save_found({"vin": GOOD, "price": 21000, "miles": 50100, "paint": "Blue", "fsd": True, "note": "New text"}, "Claude")
+        self.assertEqual(sorted(r["kept"]), ["fsd", "note", "paint", "price"])
+        c, = sv.found()
+        self.assertEqual([c["ad"][k] for k in ("price", "miles", "paint", "fsd", "note")], [18500, 50100, None, False, "Called them"])
+        self.assertEqual(c["by_hand"]["price"], {"now": 18500, "ad_said": 21000})
+        sv.edit(cid, {"price": "21000"})  # back to what the ad says, so Claude looks after it again
+        self.assertNotIn("price", sv.found()[0]["by_hand"])
+        sv.store.hand_back(cid)
+        self.assertEqual((sv.found()[0]["ad"]["paint"], sv.found()[0]["by_hand"]), ("Blue", {}))
+        for bad in ({"price": "cheap"}, {"vin": "123"}, {"link": "javascript:1"}, {"fsd": "perhaps"}, {"found": "soon"}):
+            with self.assertRaises(S.Problem):
+                sv.edit(cid, bad)
+        with self.assertRaises(S.Problem):
+            sv.edit(999, {"price": "1"})
+
+    def test_correcting_a_vin(self):
+        sv = self.service()
+        wrong = GOOD[:-1] + ("1" if GOOD[-1] != "1" else "2")
+        cid = sv.save_found({"vin": wrong, "price": 20000}, "Claude")["id"]
+        self.assertIn("alone", sv.edit(cid, {"vin": GOOD.lower()})[1])
+        self.assertEqual((sv.found()[0]["vin"], sv.found()[0]["vin_problem"]), (GOOD, None))
+        r = sv.save_found({"vin": wrong, "price": 19000}, "Claude")  # Claude reads it wrong again
+        self.assertEqual((r["id"], r["vin"], r["kept"]), (cid, GOOD, ["vin"]))
+        self.assertIn("check the VIN", sv.edit(cid, {"vin": wrong})[1])
+        sv.edit(cid, {"vin": ""})
+        self.assertEqual((sv.save_found({"vin": GOOD, "price": 1}, "Claude")["vin"], len(sv.found())), (None, 1))
+
+    def test_adding_a_vin_that_is_already_there_makes_them_one(self):
+        sv = self.service()
+        a = sv.save_found({"vin": GOOD, "price": 20000, "trim": "100D", "link": "https://example.com/1", "seen": "2026-12-01", "found": "2026-11-30"}, "x")["id"]
+        b = sv.save_found({"link": "https://example.com/2", "price": 18000, "miles": 40000, "seen": "2026-12-05"}, "x")["id"]
+        sv.edit(b, {"note": "Mine"}), sv.store.answer(b, "yes", ["price"], "Nice")
+        cid, say = sv.edit(b, {"vin": GOOD})
+        c, = sv.found()
+        self.assertEqual((cid, c["id"], c["vin"], c["ad"]["note"], c["ad"]["trim"], c["ad"]["price"], c["ad"]["miles"], c["answer"], c["words"]), (a, a, GOOD, "Mine", "100D", 18000, 40000, "yes", "Nice"))
+        self.assertIn("one car now", say)
+        self.assertEqual(([p["price"] for p in c["prices"]], len(c["ad"]["ads"]), c["ad"]["found"]), ([20000, 18000], 2, "2026-11-30"))
+        self.assertEqual(sv.save_found({"link": "https://example.com/2", "price": 17000}, "x")["id"], a)
+
+    def test_sites(self):
+        sv = self.service()
+        cid = sv.save_found({"vin": GOOD, "link": "https://copies.example/9", "marketplace": "Facebook", "seen_on": "Copies"}, "x")["id"]
+        sv.save_found({"id": cid, "link": "https://example.com/2", "marketplace": "eBay"}, "x")
+        self.assertEqual([(a["marketplace"], a["via"]) for a in sv.found()[0]["ad"]["ads"]], [("Facebook", "Copies"), ("eBay", None)])
+        sv.edit(cid, {"marketplace": "Craigslist"})
+        sv.save_found({"id": cid, "price": 5}, "x")
+        self.assertEqual([a["marketplace"] for a in sv.found()[0]["ad"]["ads"]], ["Facebook", "Craigslist"])
+
+    def test_correcting_a_link(self):
+        sv = self.service()
+        cid = sv.save_found({"vin": GOOD, "link": "https://example.com/wrong"}, "x")["id"]
+        sv.edit(cid, {"link": "https://example.com/right"})
+        r = sv.save_found({"vin": GOOD, "link": "https://example.com/wrong", "price": 5}, "x")
+        self.assertEqual((r["kept"], [a["link"] for a in sv.found()[0]["ad"]["ads"]]), (["link"], ["https://example.com/right"]))
+
+    def test_answers_are_the_persons_alone(self):
+        sv = self.service()
+        cid = sv.save_found({"vin": GOOD, "price": 5}, "x")["id"]
+        sv.store.answer(cid, "no", ["price", "color"], "Too far gone")
+        r = sv.save_found({"vin": GOOD, "price": 6, "dismissed": False, "answer": "yes", "reasons": [], "words": "x"}, "Claude")
+        c, = sv.found()
+        self.assertEqual((r["answer"], c["answer"], c["reasons"], c["words"]), ("no", "no", ["price", "color"], "Too far gone"))
+        sv.store.answer(cid, None)
+        self.assertEqual((sv.found()[0]["answer"], sv.found()[0]["reasons"]), (None, []))
+
+    def test_status(self):
+        sv = self.service()
+        cid = sv.save_found({"vin": GOOD, "price": 9000, "link": "https://example.com/1", "seen": "2026-12-01"}, "x")["id"]
+        sv.save_found({"vin": GOOD, "link": "https://example.com/2", "seen": "2026-12-02"}, "x")
+        now = lambda: (sv.found()[0]["ad"]["status"], sv.found()[0]["ad"]["seen"], sv.found()[0]["ad"]["price"])
+        sv.save_found({"id": cid, "link": "https://example.com/2", "status": "gone"}, "x")
+        self.assertEqual(now(), ("for sale", "2026-12-02", 9000))  # one ad is still live
+        sv.save_found({"link": "https://example.com/1", "status": "sold"}, "x")
+        self.assertEqual(now(), ("sold", "2026-12-02", 9000))
+        day = sv.found()[0]["ad"]["checked"]
+        sv.save_found({"link": "https://example.com/1", "status": "couldn't check"}, "x")
+        self.assertEqual((now()[0], sv.found()[0]["ad"]["checked"]), ("sold", day))
+        sv.save_found({"link": "https://example.com/2", "price": 8000}, "x")  # it turns up again
+        self.assertEqual((now()[0], now()[2], [p["price"] for p in sv.found()[0]["prices"]]), ("for sale", 8000, [9000, 8000]))
+        sv.edit(cid, {"status": "sold"})
+        self.assertNotIn("status_news", sv.found()[0]["ad"])
+        r = sv.save_found({"link": "https://example.com/2", "price": 8000}, "x")
+        self.assertEqual((now()[0], r["kept"], sv.found()[0]["ad"]["status_news"]), ("sold", ["status"], "for sale") if r["kept"] else ("sold", [], "for sale"))
 
 
 class Wants(Case):
-    def test_everyone_has_their_own_list(self):
-        sv = self.service()
-        st = sv.store
-        self.assertEqual((st.want(ANN)["home"], st.want_from(ANN)), ("Springfield, IL", "file"))
-        sv.save_found({"vin": SUV, "price": 9000, "location": "Denver, CO"}, "x"), sv.save_found({"vin": GOOD, "trim": "100D", "price": 15000, "location": "Denver, CO"}, "x")
-        st.save_want(BOB, {"home": "Boulder, CO", "models": ["Model X"], "free_supercharging": False})
-        self.assertEqual([sv.found(person=p)[0]["vin"] for p in (ANN, BOB)], [GOOD, SUV])
-        self.assertLess(sv.found(person=BOB)[0]["miles_away"], 40)
-        self.assertGreater(sv.found(person=ANN)[0]["miles_away"], 500)
-        self.assertEqual((st.want_from(BOB), st.want_from(ANN)), ("own", "file"))
-        sv = self.service()  # after a restart
-        self.assertEqual((sv.store.want(BOB)["models"], sv.store.want(ANN)["models"]), (["Model X"], WANT["models"]))
+    def test_reading_a_list(self):
+        self.assertEqual(wants.read(WANT), WANT)
+        got = wants.read({"home": "Boulder, CO", "states_out": "Montana, me", "models": ["s", "model x"], "trims": ["75d"], "price": "$20,500", "computers": ["HW3"], "paint": [], "fsd_bought": False, "performance_cars": False}, WANT)
+        self.assertEqual(got, {"home": "Boulder, CO", "states_out": ["MT", "ME"], "models": ["Model S", "Model X"], "trims": ["75D"], "price": 20500, "computers": ["3"], "performance_cars": False})
+        self.assertEqual(wants.read({"models": ["Model S"]}, WANT), {"home": "Springfield, IL", "states_out": ["MT", "ME"], "models": ["Model S"]})  # no price, no miles
+        for bad, word in (({"colour": "red"}, "no rule called colour"), ({"models": ["Roadster"]}, "Roadster"), ({"price": "cheap"}, "number"), ({"paint": ["pink"]}, "pink"), ({"fsd_bought": "yes"}, "true or false"),
+                          ({"price_top_car": 30000}, "takes all of these"), ({"years": ["new"]}, "2018"), ({"trims": ["Long Range"]}, "battery trims"), ({"seats": [{}]}, "short names"), ({"home": "Atlantis"}, "town"), ({"states_out": ["Narnia"]}, "states")):
+            with self.assertRaisesRegex(S.Problem, word):
+                wants.read(bad)
 
-    def test_a_new_site_has_no_list_yet(self):
+    def test_a_new_site_ranks_by_the_default(self):
         os.remove(self.c + "/config.json")
         sv = self.service()
-        self.assertNotIn("want", json.load(open(self.c + "/config.json")))
-        self.assertEqual((sv.store.want_from(ANN), sv.store.want(ANN)["free_supercharging"]), ("none", True))
-        raw = json.load(open(self.c + "/config.json"))
-        raw["want"] = sv.store.defaults["want"]  # as version 1.0 wrote it
-        time.sleep(0.01)
-        self.write(raw)
-        self.assertEqual(sv.store.want_from(ANN), "none")
-
-    def test_reading_the_form(self):
-        now = S.merge(S.Store(self.c, self.d).defaults["want"], WANT)
-        full = {"home": ["Springfield, IL"], "models": ["Model S"], "years": ["2016", "2017", "x"], "trims": ["90D"], "performance_cars": ["1"], "fsd_bought": ["1"], "computer": ["2.5"],
-                "price": ["$20,000"], "price_top_car": ["25k"], "top_car_miles": ["60000"], "top_car_trims": ["100D"], "paint": ["blue"], "paint_maybe": ["blue", "black"], "seats": ["black"], "states_out": ["Alaska, hi"]}
-        want, wrong = wants.read(full, now)
-        self.assertEqual(wrong, [])
-        self.assertEqual((want["years"], want["computers"], want["price"], want["price_top_car"], want["paint_maybe"], want["states_out"], want["free_supercharging"]),
-                         ([2016, 2017], ["2.5", "3"] if wants.oldest(now["computers"]) == "2.5" else ["2.5", "3", "4"], 20000, 25000, ["black"], ["AK", "HI"], False))
-        self.assertEqual(wants.read({}, now)[1], [])
-        for bad, word in (({"home": ["Nowhereville, ZZ"]}, "town"), ({"price": ["cheap"]}, "number"), ({"states_out": ["Narnia"]}, "Narnia"), ({"price": ["20000"], "price_top_car": ["25000"]}, "mileage")):
-            want, wrong = wants.read(bad, now)
-            self.assertIn(word, wrong[0])
+        self.assertEqual(sv.store.want()["models"], ["Model S", "Model X"])
+        self.write({**self.config(), "want_list": "oops"})
+        os.utime(self.c + "/config.json", (1, 1))
+        self.assertEqual(sv.store.want()["models"], ["Model S", "Model X"])
 
     def test_performance_cars_and_colors(self):
         level = lambda want, ad: {c["key"]: c["state"] for c in M.match(want, ad, GOOD)["checks"]}
@@ -192,6 +370,24 @@ class Upgrades(Case):
     OLD = {"web_port": 0, "connector_port": 0, "stop_at_cents": 900, "my_own_note": "keep me", "connector": {"person": ANN, "key": "ab12", "seen": "2026-12-29"},
            "people": {ANN: {"name": "Ann", "email": ""}}, "preferences": {ANN: {"home": "Boulder, CO", "price": 17500}}, "tesla_keys": {"vin.example.com": "a public key"},
            "accounts": [{"id": "a1", "owner": ANN, "name": "Main", "client_id": "locked:one", "client_secret": "locked:two", "credit": "c", "tail": "-id1"}]}
+
+    CARRIED = {"home": "Boulder, CO", "models": ["Model S", "Model X"], "free_supercharging": True, "price": 17500}
+
+    def test_the_list_claude_used_is_carried_over(self):
+        page = {"home": "Reno, NV", "states_out": ["MT"], "models": ["Model X"], "years": [], "trims": ["100D"], "performance_cars": False, "free_supercharging": False, "fsd_bought": True, "price": 0, "paint": []}  # as the Preferences page saved one
+        kept = {"home": "Reno, NV", "states_out": ["MT"], "models": ["Model X"], "trims": ["100D"], "performance_cars": False, "fsd_bought": True}
+        typed, both = {"home": "Boulder, CO", "price": 17500}, {ANN: {"home": "Boulder, CO", "price": 17500}, BOB: page}
+        for old, now in (({"connector": {"person": BOB}, "preferences": both}, kept), ({"connector": {"person": ANN}, "preferences": both}, self.CARRIED), ({"preferences": {BOB: page}}, kept),
+                         ({"connector": {"person": ANN}, "want": typed, "preferences": {BOB: page}}, self.CARRIED), ({"want": typed}, self.CARRIED), ({"preferences": {}}, None), ({"connector": None, "preferences": 5}, None)):
+            self.write(old)
+            st = S.Store(self.c, self.d)
+            st.db.close()
+            self.assertEqual(self.config(), {**old, **({"want_list": now} if now else {})})  # nothing else in the file changes
+            self.assertEqual(st.want(), now or st.defaults["want_list"])
+        self.write({"preferences": {BOB: page}, "want_list": WANT})
+        st = S.Store(self.c, self.d)
+        st.db.close()
+        self.assertEqual(st.want(), WANT)  # only done once
 
     def version_one(self):
         """The folders as version 1 left them, with a found car, a looked-up car, a saved answer and a Tesla app."""
@@ -207,17 +403,24 @@ class Upgrades(Case):
         db.execute("INSERT INTO answers(at,person,account,vin,step,status,body,said) VALUES(1,?,'Main',?,'lookup',403,'null','x')", (ANN, GOOD))
         db.commit(), db.close()
 
+    def test_links_from_before_are_known(self):
+        self.version_one()
+        db = sqlite3.connect(self.d + "/cars.db")
+        db.execute("UPDATE found SET ad=? WHERE vin=?", (json.dumps({"price": 1, "found": "2026-12-01", "seen": "2026-12-01", "ads": [{"link": "https://example.com/old", "marketplace": None, "seen": "2026-12-01"}]}), GOOD)), db.commit(), db.close()
+        sv = self.service()
+        self.assertEqual((sv.check({"link": "https://example.com/old/"})["is"], sv.found(link="https://example.com/old")[0]["ad"]["status"]), ("known", "for sale"))
+
     def test_from_version_one(self):
         self.version_one()
         st = S.Store(self.c, self.d)
         self.addCleanup(st.db.close)
         sv = Service(st)
-        self.assertEqual([(c["vin"], c["ad"]["price"], [p["price"] for p in c["prices"]]) for c in sv.found(person=ANN)], [(GOOD, 19000, [21000, 19000])])
-        self.assertEqual([c["vin"] for c in sv.found(dismissed=True)], [SUV])
-        self.assertEqual((st.want(ANN)["home"], st.want(ANN)["price"], st.connector()), ("Boulder, CO", 17500, self.OLD["connector"]))
-        self.assertEqual(self.config(), {k: v for k, v in self.OLD.items() if k not in S.GONE})  # the keys are gone from the file, and nothing else is
-        self.assertEqual({r[0] for r in st.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}, {"found", "prices"})
-        copy = [f for f in os.listdir(self.d) if ".before-3-" in f]
+        self.assertEqual([(c["vin"], c["ad"].get("price"), [p["price"] for p in c["prices"]]) for c in sv.found()], [(GOOD, 19000, [21000, 19000]), (SUV, None, [])])
+        self.assertEqual([(c["answer"], c["reasons"]) for c in sv.found()], [(None, []), ("no", [])])  # a dismissed car is one they aren't interested in
+        self.assertEqual((st.want(), st.connector()), (self.CARRIED, self.OLD["connector"]))
+        self.assertEqual(self.config(), {**{k: v for k, v in self.OLD.items() if k not in S.GONE}, "want_list": self.CARRIED})  # the keys are gone from the file, and nothing else is
+        self.assertEqual({r[0] for r in st.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}, {"car", "price", "known", "pair", "sqlite_sequence"})
+        copy = [f for f in os.listdir(self.d) if ".before-4-" in f]
         self.assertEqual(len(copy), 1)
         old = sqlite3.connect(f"{self.d}/{copy[0]}")
         self.assertEqual(old.execute("SELECT vin FROM cars").fetchall(), [(PLAIN,)])
@@ -238,8 +441,8 @@ class Upgrades(Case):
         sv = self.service()
         sv.save_found({"vin": PLAIN}, "x")
         sv.store.db.close()
-        db = S.upgrade(self.d + "/cars.db", S.STEPS + ["ALTER TABLE found ADD COLUMN stars INTEGER"])
-        self.assertEqual(db.execute("SELECT vin, stars FROM found").fetchall()[0][:], (PLAIN, None))
+        db = S.upgrade(self.d + "/cars.db", S.STEPS + ["ALTER TABLE car ADD COLUMN stars INTEGER"])
+        self.assertEqual(db.execute("SELECT vin, stars FROM car").fetchall()[0][:], (PLAIN, None))
         db.close()
         self.assertEqual(len([f for f in os.listdir(self.d) if ".before-" in f]), 1)
         with self.assertRaisesRegex(S.CantStart, "newer version"):
@@ -250,25 +453,25 @@ class Upgrades(Case):
         sv.save_found({"vin": GOOD}, "x")
         sv.store.db.close()
         with self.assertRaisesRegex(S.CantStart, "left exactly as they were"):
-            S.upgrade(self.d + "/cars.db", S.STEPS + ["DELETE FROM found; ALTER TABLE nothing ADD COLUMN x"])
+            S.upgrade(self.d + "/cars.db", S.STEPS + ["DELETE FROM car; ALTER TABLE nothing ADD COLUMN x"])
         db = S.upgrade(self.d + "/cars.db")
-        self.assertEqual(db.execute("SELECT vin FROM found").fetchone()[0], GOOD)
+        self.assertEqual(db.execute("SELECT vin FROM car").fetchone()[0], GOOD)
         db.close()
 
-    def test_old_config_gets_new_settings_and_is_never_rewritten(self):
-        self.write({"want": {"home": "Springfield, IL", "price": 15000}, "my_own_note": "keep me"})
+    def test_the_config_is_never_rewritten(self):
+        self.write({"want_list": WANT, "my_own_note": "keep me"})
         sv = self.service()
-        self.assertEqual(sv.store.settings()["want"]["models"], ["Model S", "Model X"])
+        self.assertEqual(sv.store.settings()["web_port"], 8080)
         sv.store.set_connector(ANN)
-        raw = json.load(open(self.c + "/config.json"))
-        self.assertEqual((raw["my_own_note"], raw["want"]), ("keep me", {"home": "Springfield, IL", "price": 15000}))
-        raw["want"]["price"] = 12345
+        raw = self.config()
+        self.assertEqual((raw["my_own_note"], raw["want_list"]), ("keep me", WANT))
+        raw["want_list"]["home"] = "Reno, NV"
         time.sleep(0.01)
         self.write(raw)
-        self.assertEqual(sv.store.settings()["want"]["price"], 12345)
+        self.assertEqual(sv.store.want()["home"], "Reno, NV")
         time.sleep(0.01)
         open(self.c + "/config.json", "w").write("{ oops")
-        self.assertEqual(sv.store.settings()["want"]["price"], 12345)
+        self.assertEqual(sv.store.want()["home"], "Reno, NV")
         self.assertIn("mistake", sv.store.trouble)
         with self.assertRaises(S.Problem):
             sv.store.set_connector(ANN)
@@ -314,7 +517,7 @@ class Site(Case):
         return out
 
     def csrf(self, who="Ann"):
-        return re.search(r'name="csrf" value="([^"]+)"', self.ask("GET", "/preferences", who=who)[1])[1]
+        return self.web.RequestHandlerClass.svc.store.csrf("user:" + who.lower())
 
     def rpc(self, method, params=None, key=KEY, **h):
         st, body, _ = self.ask("POST", "/mcp", js={"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}, who=None, **({"Authorization": key} if key else {}), **h)
@@ -332,9 +535,9 @@ class Site(Case):
         return self.web.RequestHandlerClass.svc.save_found({"vin": GOOD, **car}, "x")
 
     def test_nobody_gets_in_without_a_login(self):
-        for path in ("/", "/preferences", "/connector", "/api/found", "/.well-known/appspecific/com.tesla.3p.public-key.pem"):
+        for path in ("/", "/connector", "/api/found", "/.well-known/appspecific/com.tesla.3p.public-key.pem"):
             self.assertEqual(self.ask("GET", path, who=None)[0], 401, path)
-        self.assertEqual(self.ask("POST", "/dismiss", {"vin": GOOD}, who=None)[0], 401)
+        self.assertEqual(self.ask("POST", "/edit", {"car": 1}, who=None)[0], 401)
         c = http.client.HTTPConnection("127.0.0.1", self.web.server_port)
         c.putrequest("GET", "/")
         c.putheader("Remote-User", "ann"), c.putheader("Remote-User", "bob")
@@ -350,18 +553,20 @@ class Site(Case):
     def test_vin_is_there_to_copy(self):
         self.save(marketplace="Facebook", link="https://example.com/a")
         page = self.ask("GET", "/")[1]
-        self.assertIn(f'<span class="vin" id="v{GOOD}">{GOOD}</span><button type="button" data-copy="v{GOOD}">Copy VIN</button>', page)
+        self.assertIn(f'data-copy="{GOOD}" title="Copy VIN" aria-label="Copy VIN {GOOD}"><span>{GOOD}</span></button>', page)
         self.assertIn('href="https://sc01check.com/" target="_blank" rel="noopener noreferrer">Open SC01 Check</a>', page)
         self.save(vin="BAD1234567")
-        row = next(a for a in self.ask("GET", "/")[1].split("<article") if "BAD1234567" in a)
+        row = next(a for a in self.ask("GET", "/")[1].split("<tbody") if "BAD1234567" in a)
         self.assertIn("This VIN can't be right", row)
         self.assertNotIn("sc01check", row)
+        self.save(vin=None, link="https://example.com/novin", year=2016)
+        self.assertIn('data-focus="vin">Add VIN</button>', self.ask("GET", "/")[1])
 
     def test_nothing_of_the_tesla_lookups_is_left(self):
         self.save()
-        for path in ("/accounts", "/cars", "/car/" + GOOD, "/answers", "/raw/" + GOOD, "/api/me", "/api/cars", "/.well-known/appspecific/com.tesla.3p.public-key.pem"):
+        for path in ("/preferences", "/accounts", "/cars", "/car/" + GOOD, "/answers", "/raw/" + GOOD, "/api/me", "/api/cars", "/.well-known/appspecific/com.tesla.3p.public-key.pem"):
             self.assertEqual(self.ask("GET", path)[0], 404, path)
-        for path in ("/lookup", "/try-options", "/accounts/add", "/accounts/register", "/api/lookup"):
+        for path in ("/preferences", "/dismiss", "/lookup", "/try-options", "/accounts/add", "/accounts/register", "/api/lookup"):
             self.assertEqual(self.ask("POST", path, {"csrf": self.csrf(), "vin": GOOD})[0], 404, path)
         app = os.path.dirname(main.__file__)
         for name in os.listdir(app):
@@ -375,9 +580,9 @@ class Site(Case):
         svc.save_found({"vin": GOOD, "marketplace": "Facebook", "link": "https://example.com/a?b=1&c=2"}, "x"), svc.save_found({"vin": SUV, "link": "https://www.cars.example/9", "marketplace": "Dealer site"}, "x")
         svc.save_found({"vin": PLAIN, "marketplace": "Craigslist"}, "x")
         page = self.ask("GET", "/")[1]
-        self.assertIn('href="https://example.com/a?b=1&amp;c=2" target="_blank" rel="noopener noreferrer nofollow">Open on Facebook</a>', page)
-        self.assertIn("Open on cars.example</a>", page)
-        self.assertNotIn("Open on Craigslist", page)
+        self.assertIn('href="https://example.com/a?b=1&amp;c=2" target="_blank" rel="noopener noreferrer nofollow">Real photos and ad on Facebook</a>', page)
+        self.assertIn("Real photos and ad on cars.example</a>", page)
+        self.assertNotIn("on Craigslist</a>", page)
 
     def test_dark_and_three_colors(self):
         svc = self.web.RequestHandlerClass.svc
@@ -389,72 +594,154 @@ class Site(Case):
             self.assertRegex(page, f'<li class="{look}">.{{0,400}}?<b>{label}')
         self.assertIn("background:#111719", self.ask("GET", "/", who=None)[1])
 
-    def test_preferences_page(self):
-        self.assertNotIn("What are you looking for?", self.ask("GET", "/")[1])  # a list in the config file counts
-        page = self.ask("GET", "/preferences")[1]
-        for on in ('name="models" value="Model S" checked', 'name="years" value="2016" checked', 'value="Springfield, IL"', "comes from the site's config file"):
-            self.assertIn(on, page)
-        r = self.ask("POST", "/preferences", {"csrf": self.csrf(), "home": "Atlantis", "models": "Model X", "price": "18500"})
-        self.assertEqual(r[0], 400)
-        for kept in ("Atlantis", 'value="18500"', 'value="Model X" checked', "Nothing was saved yet"):
-            self.assertIn(kept, r[1])
-        r = self.ask("POST", "/preferences", {"csrf": self.csrf(), "home": "Boulder, CO", "models": "Model X", "price": "18500"})
-        self.assertEqual((r[0], r[2]["Location"]), (303, "/"))
-        self.assertIn('value="Boulder, CO"', self.ask("GET", "/preferences")[1])
-        self.assertIn('value="Springfield, IL"', self.ask("GET", "/preferences", who="Bob")[1])
-        self.assertEqual(self.ask("POST", "/preferences", {"csrf": self.csrf("Bob"), "home": "Reno, NV"})[2]["Location"], "/")
-        self.assertIn('value="Boulder, CO"', self.ask("GET", "/preferences")[1])
-        self.assertEqual(self.ask("GET", "/preferences", who=None)[0], 401)
-        x = '"><script>alert(1)</script>'
-        self.assertNotIn("<script>alert", self.ask("POST", "/preferences", {"csrf": self.csrf(), "home": x, "states_out": x, "price": x[:12]})[1])
-
     def test_a_message_shows_once(self):
-        r = self.ask("POST", "/preferences", {"csrf": self.csrf(), "price": "18500"})
+        cid = self.save(price=5)["id"]
+        r = self.ask("POST", "/edit", {"csrf": self.csrf(), "car": cid, "price": "6"})
         sent = r[2]["Set-Cookie"]
+        self.assertEqual((r[0], r[2]["Location"]), (303, f"/#c{cid}"))
         st, page, head = self.ask("GET", "/", Cookie=sent.split(";")[0])
-        self.assertIn("Saved. Cars are ranked", page)
+        self.assertIn('role="status">Saved. Claude leaves', page)
         self.assertRegex(head["Set-Cookie"], "^say=; Path=/; Max-Age=0")
         self.assertEqual(sent.split("; ")[1], "Path=/")  # the same path, or the browser would keep the old one
-        st, page, head = self.ask("GET", "/preferences", Cookie="say=")
-        self.assertNotIn("Saved. Cars are ranked", page)
+        st, page, head = self.ask("GET", "/", Cookie="say=")
+        self.assertNotIn('role="status">Saved', page)
         self.assertIsNone(head["Set-Cookie"])
 
-    def test_first_visit_points_to_preferences(self):
-        os.remove(self.c + "/config.json")
-        with open(self.c + "/config.json", "w") as f:
-            json.dump({"web_port": 0}, f)
-        self.start()
-        self.assertIn('href="/preferences">Set your preferences', self.ask("GET", "/")[1])
-        self.ask("POST", "/preferences", {"csrf": self.csrf(), "models": "Model S"})
-        self.assertNotIn("What are you looking for?", self.ask("GET", "/")[1])
+    def test_table_and_cards(self):
+        self.save(price=19000, miles=61234, paint="Red", call="look it up", why="Fits.", location="Chicago, IL", screen_checked=True, link="https://example.com/a", marketplace="eBay")
+        self.save(price=18000, seen="2027-01-05"), self.save(vin=SUV, call="skip it"), self.save(vin=PLAIN, not_a_match=True, why="No.")
+        st, page, head = self.ask("GET", "/")
+        self.assertIsNone(head["Set-Cookie"])
+        rows = {v: next(r for r in page.split("<tbody")[1:] if f'data-copy="{v}"' in r) for v in (GOOD, SUV, PLAIN)}
+        line, detail = rows[GOOD].split('<tr class="detail"')
+        for x in ("61,234", "$18,000", "down $1,000", "Red", ">eBay</a>", GOOD, "For sale", 'aria-label="Drawing in the car&#x27;s paint color"'.replace("&#x27;", "'")):
+            self.assertIn(x, line)
+        self.assertRegex(line, r"<small>1\d\d mi away</small>")
+        self.assertRegex(line, r'<td class="rec" data-cell="call"><span class="good">Look it up</span></td><td class="you">.*</td></tr>\s*$')  # the last thing in the row, with their answer
+        self.assertIn(" hidden>", detail)
+        for x in ("Fits.", "How it measures up", "Drawing, not a photo.", "Open SC01 Check", "Real photos and ad on eBay"):
+            self.assertIn(x, detail)
+        self.assertIn('<span class="warn">Skip it</span>', rows[SUV])
+        self.assertIn('<span class="warn">Not a match</span>', rows[PLAIN])
+        st, page, head = self.ask("GET", "/?view=cards")
+        self.assertEqual((page.count("<article"), page.count("<tbody")), (3, 0))
+        self.assertRegex(head["Set-Cookie"], "^view=cards; Path=/; Max-Age=31536000")
+        self.assertIn("<article", self.ask("GET", "/", Cookie="a=b; view=cards")[1])
+        for odd in ("x", "table"):
+            self.assertIn("<tbody", self.ask("GET", "/", Cookie="view=" + odd)[1])
 
-    def test_connector_uses_its_persons_list(self):
+    def test_claude_keeps_the_want_list(self):
         self.let_in()
-        self.ask("POST", "/preferences", {"csrf": self.csrf(), "home": "Boulder, CO", "models": "Model S"})
-        self.tool("save_found_cars", cars=[{"vin": GOOD, "location": "Denver, CO"}])
-        out = self.tool("list_found_cars")
-        self.assertEqual((out["want_list"]["home"], out["cars"][0]["home"]), ("Boulder, CO", "Boulder, CO"))
+        self.assertEqual(self.tool("list_found_cars")["want_list"], WANT)
+        out = self.tool("set_want_list", models=["Model X"], price=12000)
+        self.assertEqual((out["before"], out["saved"]), (WANT, {"home": "Springfield, IL", "states_out": ["MT", "ME"], "models": ["Model X"], "price": 12000}))
+        self.tool("save_found_cars", cars=[{"vin": SUV, "location": "Denver, CO", "price": 9000}, {"vin": GOOD}])
+        out = self.tool("set_want_list", home="Boulder, CO", states_out=[], models=["Model X"])
+        cars = self.tool("list_found_cars")["cars"]
+        self.assertEqual((cars[0]["vin"], cars[0]["home"], out["saved"]), (SUV, "Boulder, CO", {"home": "Boulder, CO", "models": ["Model X"]}))
+        self.assertLess(cars[0]["miles_away"], 40)
+        for who in ("Ann", "Bob"):
+            self.assertEqual([c["vin"] for c in json.loads(self.ask("GET", "/api/found", who=who)[1])["cars"]], [SUV, GOOD])
+        self.assertIn("no rule called pric", self.tool("set_want_list", pric=1)["problem"])
+        self.assertIn("at least one rule", self.tool("set_want_list")["problem"])
+        self.start()  # a restart, as an update does
+        self.assertEqual(self.tool("list_found_cars")["want_list"], out["saved"])
 
-    def test_dismiss_and_bring_back(self):
-        self.save()
-        self.ask("POST", "/dismiss", {"csrf": self.csrf(), "vin": GOOD, "on": "1"})
-        self.assertNotIn(GOOD, self.ask("GET", "/")[1])
-        self.assertIn(GOOD, self.ask("GET", "/?dismissed=1")[1])
-        self.ask("POST", "/dismiss", {"csrf": self.csrf(), "vin": GOOD, "on": "0"})
-        self.assertEqual([c["vin"] for c in json.loads(self.ask("GET", "/api/found")[1])["cars"]], [GOOD])
+    def test_everything_on_the_page_comes_back_to_claude(self):
+        """Fails when a field is added to the page and Claude can't read it."""
+        self.let_in()
+        values = {"year": 2016, "price": 12345, "miles": 54321, "vin": GOOD, "link": "https://example.com/x", "status": "sold", "call": "skip it", "found": "2026-12-01", "seen": "2026-12-02", "model": "Model S", "mcu": "MCU2", "computer": "HW2.5"}
+        self.save(price=20000, link="https://example.com/x", seen="2026-12-02", found="2026-12-01")
+        cid = self.web.RequestHandlerClass.svc.found()[0]["id"]
+        given = {k: values.get(k, "yes" if kind == "yn" else f"my {k}") for k, label, kind in P.EDITS}
+        self.assertEqual(self.ask("POST", "/edit", {"csrf": self.csrf(), "car": cid, **given})[0], 303)
+        self.ask("POST", "/answer", {"csrf": self.csrf(), "car": cid, "answer": "no", "reasons": "price", "words": "my words"})
+        asked = [dict(answer="no"), dict(answered=True), dict(changed_since="2020-01-01"), dict(vin=GOOD), dict(id=cid), dict(link="https://example.com/x"), dict(dismissed=True)]
+        for args in asked:
+            car, = self.tool("list_found_cars", **args)["cars"]
+            back = {**car["ad"], "vin": car["vin"]}
+            self.assertEqual({k: back.get(k) for k in given}, {k: True if v == "yes" else v for k, v in given.items()}, args)
+            self.assertEqual({k: car["person"][k] for k in ("answer", "reasons", "note")}, {"answer": "no", "reasons": ["price"], "note": "my words"})
+            self.assertEqual(car["person"]["corrected"]["price"], {"now": 12345, "ad_said": 20000})
+            for more in ("title", "miles_away", "match", "added", "ad"):
+                self.assertTrue(more in car or more == "miles_away", more)
+        columns = {"site": "marketplace", "order": "match", "name": "title", "away": "location", "sc": "free_supercharging", "pc": "premium_connectivity", "photo": "screen_checked", "title": "title_status", "answer": "person", None: "vin"}
+        for key, *_ in P.COLUMNS:
+            self.assertTrue(columns.get(key, key) in car or columns.get(key, key) in car["ad"], key)
+        self.assertEqual([p["price"] for p in self.tool("list_found_cars", id=cid)["cars"][0]["prices"]], [20000])  # the ads' own prices, not the one set by hand
+        out = self.tool("list_found_cars")
+        self.assertEqual((out["count"], out["answered_no_in_all"]), (0, 1))  # left out by default, and said so
+        self.assertNotRegex(json.dumps(out), "csrf|Remote|" + hashlib.sha256(self.KEY.split()[1].encode()).hexdigest())
+
+    def test_reading_only_what_changed(self):
+        self.let_in()
+        self.tool("save_found_cars", cars=[{"vin": GOOD, "link": "https://example.com/1", "seen": "2026-12-03"}, {"vin": PLAIN, "link": "https://example.com/2", "seen": "2026-12-01"}, {"vin": LATE, "link": "https://example.com/3", "seen": "2026-12-02"}])
+        since = self.tool("list_found_cars", changed_since="2020-01-01")
+        self.assertEqual(since["count"], 0)
+        cid = self.tool("list_found_cars", vin=PLAIN)["cars"][0]["id"]
+        self.ask("POST", "/answer", {"csrf": self.csrf(), "car": cid, "answer": "yes"})
+        self.assertEqual([c["id"] for c in self.tool("list_found_cars", changed_since=since["now"])["cars"]], [cid])
+        self.assertEqual(self.tool("list_found_cars", changed_since="2099-01-01T00:00:00Z")["count"], 0)
+        self.assertIn("2026-12-29", self.tool("list_found_cars", changed_since="lately")["problem"])
+        old = self.tool("list_found_cars", to_recheck=2)["cars"]
+        self.assertEqual([c["checked"] for c in old], ["2026-12-01", "2026-12-02"])
+        self.assertEqual(old[0]["ads"], [{"link": "https://example.com/2", "status": "for sale"}])
+        self.tool("save_found_cars", cars=[{"id": cid, "status": "gone"}, {"link": "https://example.com/3", "price": 5}])
+        self.assertEqual([c["checked"] for c in self.tool("list_found_cars", to_recheck=9)["cars"]][0], "2026-12-03")
+        out = self.tool("check_cars", cars=[{"link": "https://example.com/1"}, {"year": 2016, "trim": "85D", "miles": 5}, {"price": "x"}, {"vin": PLAIN}])
+        self.assertEqual([c["is"] for c in out["cars"]], ["known", "new", "unreadable", "known"])
+        self.assertEqual((out["cars"][3]["cars"][0]["answer"], out["cars"][3]["cars"][0]["status"]), ("yes", "gone"))
+        self.assertLess(len(json.dumps(out)), 900)
+
+    def test_interested_or_not(self):
+        cid = self.save(price=5)["id"]
+        say = lambda **f: self.ask("POST", "/answer", {"csrf": self.csrf(), "car": cid, **f})
+        self.assertEqual(json.loads(say(answer="no", reasons="miles", words=" Rust \n ")[1]), {"say": "Not interested: miles. Rust"})
+        page = self.ask("GET", "/")[1]
+        self.assertRegex(page, f'id="c{cid}" [^>]* hidden>')
+        self.assertIn('data-answer="no" aria-pressed="true"', page)
+        self.assertEqual(json.loads(say(answer="")[1]), {"say": ""})
+        self.assertNotRegex(self.ask("GET", "/")[1], f'id="c{cid}" [^>]* hidden>')
+        self.assertEqual([say(answer="x")[0], say(answer="yes", car=99)[0], self.ask("POST", "/answer", {"car": cid, "answer": "yes"})[0]], [400, 400, 409])
+        self.assertIsNone(self.web.RequestHandlerClass.svc.found()[0]["answer"])
+
+    def test_same_or_not_on_the_page(self):
+        a, b = self.save(vin=None, link="https://example.com/1", year=2016, trim="90D", paint="Red", miles=50100, location="Reno, NV", model="Model S")["id"], self.save(vin=PLAIN, trim="90D", miles=50000, location="Reno, NV")["id"]
+        page = self.ask("GET", "/")[1]
+        self.assertEqual((page.count("Maybe the same car as"), page.count("Same car?")), (2, 2))
+        self.assertEqual(self.ask("POST", "/same", {"csrf": self.csrf(), "car": a, "other": b, "do": "same"})[2]["Location"], f"/#c{b}")
+        self.assertEqual(len(self.web.RequestHandlerClass.svc.found()), 1)
+        self.assertIn("isn", self.ask("GET", "/", Cookie=self.ask("POST", "/same", {"csrf": self.csrf(), "car": a, "other": b, "do": "same"})[2]["Set-Cookie"].split(";")[0])[1])
+
+    def test_a_fresh_start(self):
+        """Empty folders, then everything the person has to do: open the page and let Claude in."""
+        self.c, self.d = self.tmp.name + "/new/config", self.tmp.name + "/new/data"
+        store = S.Store(self.c, self.d)
+        store.db.close()
+        self.write({**self.config(), "web_port": 0})
+        self.start()
+        page = self.ask("GET", "/")[1]
+        self.assertIn("No cars yet", page)
+        self.assertIn('href="/connector">Let Claude in</a>', page)
+        self.let_in()
+        self.assertIn("Claude is let in", self.ask("GET", "/")[1])
+        self.assertEqual(self.tool("set_want_list", **WANT)["saved"], WANT)
+        self.assertEqual(self.tool("save_found_cars", cars=[{"vin": GOOD}])["added"], [GOOD])
+        self.assertNotIn("preferences", self.config())
 
     def test_forms_from_elsewhere_are_refused(self):
         self.save()
         for h in ({"Origin": "https://evil.example"}, {"Sec_Fetch_Site": "cross-site"}):
-            self.assertEqual(self.ask("POST", "/dismiss", {"vin": GOOD, "on": "1", "csrf": self.csrf()}, **h)[0], 403)
-        self.ask("POST", "/dismiss", {"vin": GOOD, "on": "1", "csrf": self.csrf("Bob")})
-        self.assertIn(GOOD, self.ask("GET", "/")[1])
+            for path in ("/answer", "/edit", "/same"):
+                self.assertEqual(self.ask("POST", path, {"car": 1, "answer": "no", "price": 5, "csrf": self.csrf()}, **h)[0], 403)
+        self.ask("POST", "/edit", {"car": 1, "price": 5, "csrf": self.csrf("Bob")})
+        self.assertEqual(self.web.RequestHandlerClass.svc.found()[0]["by_hand"], {})
 
     def test_hostile_ad_text(self):
         x = '"><script>alert(1)</script>'
         svc = self.web.RequestHandlerClass.svc
         svc.save_found({"vin": GOOD, "trim": x, "paint": x, "note": x, "seller": x, "marketplace": x, "why": x, "location": x, "link": 'https://example.com/"onmouseover="x'}, x)
-        for path in ("/", "/?dismissed=1"):
+        for path in ("/", "/?view=cards"):
             page = self.ask("GET", path)[1]
             self.assertNotIn("<script>alert", page)
             self.assertNotIn('"onmouseover=', page)
@@ -471,7 +758,7 @@ class Site(Case):
         self.assertIn("in use by someone else", self.ask("GET", "/connector", who="Bob")[1])
         self.assertEqual(self.rpc("ping", key="Basic " + "A" * 40)[0], 403)
         self.assertEqual(self.rpc("ping", Origin="https://evil.example")[0], 403)
-        self.assertEqual([t["name"] for t in self.rpc("tools/list")[1]["result"]["tools"]], ["save_found_cars", "list_found_cars"])
+        self.assertEqual([t["name"] for t in self.rpc("tools/list")[1]["result"]["tools"]], ["save_found_cars", "check_cars", "list_found_cars", "set_want_list"])
         out = self.tool("save_found_cars", cars=[{"vin": GOOD, "price": 19000, "location": "Chicago, IL", "call": "look it up", "why": "Good."}, {"vin": "BAD123"}, {"price": 1}])
         self.assertEqual((out["added"], len(out["flagged"]), len(out["not_saved"])), ([GOOD, "BAD123"], 1, 1))
         self.assertEqual((self.tool("list_found_cars")["count"], self.tool("list_found_cars", vin=GOOD)["cars"][0]["match"]["level"]), (2, "good"))
@@ -495,10 +782,10 @@ class Site(Case):
         people = self.config()["people"]
         for auth in (self.KEY, "Basic x", "Bearer x", ""):
             for who in ("Ann", "Mallory", None):
-                for path in ("/", "/preferences", "/connector", "/api/found", "/nothing", "/mcp/"):
+                for path in ("/", "/connector", "/api/found", "/nothing", "/mcp/"):
                     st, page, _ = self.ask("GET", path, who=who, Authorization=auth)
                     self.assertEqual((st, GOOD in page), (403, False), (auth, who, path))
-                for path in ("/dismiss", "/preferences", "/connector"):
+                for path in ("/answer", "/edit", "/same", "/connector"):
                     self.assertEqual(self.ask("POST", path, {"csrf": self.csrf(), "vin": GOOD, "on": "1", "do": "off"}, who=who, Authorization=auth)[0], 403)
         self.assertEqual(self.config()["people"], people)
         self.assertEqual(self.rpc("ping")[0], 200)

@@ -1,67 +1,89 @@
-"""One person's want list: the choices on the Preferences page, and reading them back from its form."""
+"""The want list Claude keeps, one for the whole site. Checked here before it replaces the old one."""
 import re
-from datetime import date
 
 import match as M
-from service import _whole
-from store import Problem
+from store import Problem, whole
 
 MODELS = ["Model S", "Model X", "Model 3", "Model Y"]
-TRIMS = ["60", "60D", "70", "70D", "75", "75D", "85", "85D", "90", "90D", "100D"]
-COMPUTERS = [("", "Any, or none"), ("2", "Hardware 2.0"), ("2.5", "Hardware 2.5"), ("3", "Hardware 3"), ("4", "Hardware 4")]
-PAINT = ["blue", "gray", "silver", "black", "white", "red", "brown", "green"]
-SEATS = ["black", "white", "tan", "gray"]
-MUSTS = [("free_supercharging", "Free Supercharging that transfers"), ("fsd_bought", "Full Self-Driving, bought"), ("premium_connectivity", "Premium Connectivity")]
-LISTS = ("models", "years", "trims", "top_car_trims", "paint", "paint_maybe", "seats")
+COLORS = {"paint": ["blue", "gray", "silver", "black", "white", "red", "brown", "green"], "seats": ["black", "white", "tan", "gray"]}
+COLORS["paint_maybe"] = COLORS["paint"]
+YESNO = ("performance_cars", "free_supercharging", "fsd_bought", "premium_connectivity")
+NUMBERS = {"price": 10_000_000, "price_top_car": 10_000_000, "top_car_miles": 2_000_000}
+RULES = ("home", "states_out", "models", "years", "trims", *YESNO, "computers", *NUMBERS, "top_car_trims", "paint", "paint_maybe", "seats")
 
 
-def choices(key, now=()):
-    """What can be ticked. Anything already on the list stays, even when it isn't a usual choice."""
-    usual = {"models": MODELS, "years": [str(y) for y in range(2012, date.today().year + 2)], "trims": TRIMS, "top_car_trims": TRIMS,
-             "paint": PAINT, "paint_maybe": PAINT, "seats": SEATS}[key]
-    return usual + [str(x) for x in now or [] if str(x) not in usual]
+def words(x, n=40):
+    return re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f]", " ", str(x))).strip()[:n]
 
 
-def oldest(computers):
-    """The list of accepted computers as one choice. Newer ones always count."""
-    got = [c for c in map(M.computer, computers or []) if c]
-    low = min(got, key=float) if got else ""
-    return low if low != "1" else ""
+def names(v, what):
+    """A list of short names, also when it came as one line with commas."""
+    v = v.split(",") if isinstance(v, str) else v
+    if not isinstance(v, list) or len(v) > 40 or any(isinstance(x, (dict, list, bool)) or x is None for x in v):
+        raise Problem(f"{what} has to be a list of short names.")
+    return list(dict.fromkeys(w for w in map(words, v) if w))
 
 
-def read(form, now):
-    """(want list, what's wrong). `form` maps a name to its list of values, `now` is the list in use. Whatever was typed comes back, so nothing has to be typed twice."""
-    one = lambda k: re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f]", " ", (form.get(k) or [""])[0])).strip()[:80]
-    want, wrong = {}, []
-    want["home"] = one("home")
-    if want["home"] and not M.known_town(want["home"]):
-        wrong.append(f"I don't know the town {want['home']}. Write it like Springfield, IL.")
-    for k in LISTS:
-        ok = choices(k, now.get(k))
-        want[k] = [x for x in ok if x in (form.get(k) or [])]
-    want["years"] = [int(y) if y.isdigit() else y for y in want["years"]]
-    want["paint_maybe"] = [c for c in want["paint_maybe"] if c not in want["paint"]]
-    for k in ("performance_cars", *(k for k, _ in MUSTS)):
-        want[k] = one(k) == "1"
-    low = one("computer")
-    if low == oldest(now.get("computers")):
-        want["computers"] = list(now.get("computers") or [])
-    else:
-        want["computers"] = [c for c, _ in COMPUTERS if c and float(c) >= float(low)] if low in dict(COMPUTERS) and low else []
-    for k, what, top in (("price", "The price limit", 10_000_000), ("price_top_car", "The higher limit", 10_000_000), ("top_car_miles", "The mileage", 2_000_000)):
-        try:
-            want[k] = _whole(one(k), top) or 0
-        except Problem:
-            want[k] = one(k)
-            wrong.append(f"{what} has to be a number, like 20000.")
-    if not wrong and (want["price_top_car"] or want["top_car_miles"] or want["top_car_trims"]):
-        if not (want["price"] and want["top_car_miles"] and want["top_car_trims"] and want["price_top_car"] > want["price"]):
-            wrong.append("The higher limit needs a price above your usual one, at least one trim and a mileage. Leave all three empty to go without it.")
-    names = [x.strip() for x in re.split(r"[,;]", one("states_out")) if x.strip()]
-    if len(names) == 1 and re.fullmatch(r"[A-Za-z]{2}(?: [A-Za-z]{2})+", names[0]):
-        names = names[0].split()
-    want["states_out"] = list(dict.fromkeys(M.state(n) or n for n in names))
-    for n in want["states_out"]:
-        if not M.state(n):
-            wrong.append(f"I don't know the state {n}. Write states like AK, HI.")
-    return want, wrong
+def one(what, value, ok):
+    """The accepted spelling of a name, or a plain complaint."""
+    got = next((x for x in ok if x.lower() == value.lower()), None)
+    if not got:
+        raise Problem(f"{what} can't be {value}. It takes: {', '.join(ok)}.")
+    return got
+
+
+def read(rules, now=None):
+    """The whole list, checked. A home or states_out that isn't given stays as it is now. Raises a Problem that says what to change."""
+    out = {}
+    for k in rules:
+        if k not in RULES:
+            raise Problem(f"There's no rule called {words(k)}. The rules are: {', '.join(RULES)}.")
+    for k in RULES:
+        v = rules.get(k)
+        if k in ("home", "states_out") and v is None:
+            v = (now or {}).get(k)
+        if v in (None, "", []):
+            continue
+        if k == "home":
+            out[k] = words(v, 80)
+            if not M.known_town(out[k]):
+                raise Problem(f"I don't know the town {out[k]}. Write it like Springfield, IL.")
+        elif k in YESNO:
+            if not isinstance(v, bool):
+                raise Problem(f"{k} has to be true or false.")
+            if v or k == "performance_cars":
+                out[k] = v
+        elif k in NUMBERS:
+            try:
+                n = whole(v, NUMBERS[k])
+            except Problem:
+                raise Problem(f"{k} has to be a number, like 30000.")
+            if n:
+                out[k] = n
+        else:
+            v = names(v, k)
+            if k == "states_out":
+                if not all(map(M.state, v)):
+                    raise Problem("states_out has to be a list of states, like AK, HI.")
+                v = [M.state(x) for x in v]
+            elif k == "models":
+                v = [one("models", x if x.lower().startswith("model") else "Model " + x, MODELS) for x in v]
+            elif k in COLORS:
+                v = [one(k, x, COLORS[k]) for x in v]
+            elif k == "years":
+                if not all(re.fullmatch(r"20\d\d", x) for x in v):
+                    raise Problem("years has to be a list like [2018, 2019].")
+                v = [int(x) for x in v]
+            elif k == "computers":
+                if not all(map(M.computer, v)):
+                    raise Problem('computers has to be a list like ["2.5", "3"].')
+                v = [M.computer(x) for x in v]
+            else:
+                if not all(map(M.trim, v)):
+                    raise Problem(f"{k} takes battery trims, like 75D or P85.")
+                v = [M.trim(x) for x in v]
+            out[k] = v
+    extra = [k for k in ("price_top_car", "top_car_miles", "top_car_trims") if k in out]
+    if extra and not (len(extra) == 3 and out.get("price") and out["price_top_car"] > out["price"]):
+        raise Problem("Paying more for a top car takes all of these: price, a higher price_top_car, top_car_trims and top_car_miles.")
+    return out

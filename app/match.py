@@ -1,4 +1,4 @@
-"""How a car measures up against one person's want list, from its ad and its VIN. Unknown stays unknown."""
+"""How a car measures up against the want list, from its ad and its VIN. Unknown stays unknown."""
 import csv
 import math
 import os
@@ -39,15 +39,32 @@ def _town(text):
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "towns.tsv"), encoding="utf-8") as f:
             for name, st, lat, lon in csv.reader(f, delimiter="\t"):
                 _towns[_key(name), st] = (float(lat), float(lon))
-    m = re.match(r"\s*([^,]+),\s*([A-Za-z]{2}|[A-Za-z ]{4,20})\b", str(text or ""))
+    text = re.sub(r"\bD\.\s?C\.?", "DC", str(text or ""))
+    m = re.match(r"\s*([^,]+),\s*([A-Za-z]{2}|[A-Za-z ]{4,20})\b", text) or re.match(r"\s*(.+?)\s+([A-Z]{2})(?:\s+\d{5})?\s*$", text)
     if not m:
         return None
     st = m[2].strip().upper()
-    return _towns.get((_key(m[1]), _STATES.get(st, st)))
+    return next((_towns[k] for k in ((_key(n), _STATES.get(st, st)) for n in _spellings(m[1])) if k in _towns), None)
+
+
+_SHORT = {"mt": "mount", "ft": "fort", "n": "north", "s": "south", "e": "east", "w": "west"}
+
+
+def _spellings(name):
+    """The name as written, then with short words spelled out, then without a word like Township."""
+    full = re.sub(r"^(mt|ft|[nsew])\b\.?\s", lambda m: _SHORT[m[1].lower()] + " ", name.strip(), flags=re.I)
+    return name, full, full + " City", re.sub(r"\s+(?:(?:charter\s+)?(?:township|twp)|city|boro(?:ugh)?)\.?$", "", full, flags=re.I)
 
 
 def known_town(text):
     return _town(text) is not None
+
+
+def _middle(text):
+    """Roughly where a state's towns are, for a place that isn't on the list."""
+    st = state_of(text) or state(text)
+    at = [xy for (_, s), xy in _towns.items() if s == st] if st else []
+    return at and tuple(sum(x) / len(at) for x in zip(*at))
 
 
 def state(text):
@@ -76,12 +93,38 @@ def state_of(text):
 
 
 def distance(home, place):
-    a, b = _town(home), _town(place)
+    """Straight-line miles, or None when a town isn't on the list."""
+    return _miles(_town(home), _town(place))
+
+
+def rough_distance(home, place):
+    """Miles to the middle of the state's towns, for when only the state is known."""
+    return _miles(_town(home), _middle(place))
+
+
+def _miles(a, b):
     if not a or not b:
         return None
     la1, lo1, la2, lo2 = map(math.radians, (*a, *b))
     h = math.sin((la2 - la1) / 2) ** 2 + math.cos(la1) * math.cos(la2) * math.sin((lo2 - lo1) / 2) ** 2
     return round(3959 * 2 * math.asin(math.sqrt(h)))
+
+
+_HURT = r"(?:accidents?|damages?|collisions?|incidents?)"
+
+
+def accidents(text):
+    """yes when nothing happened, no when something did or the words disagree, unknown when they don't say."""
+    low = str(text or "").strip().lower()
+    if not low or re.match(r"unknown|not (?:stated|known|shown|given|disclosed|mentioned)|no (?:info|information|data|report|mention)\b|n/?a$|\?", low):
+        return "unknown"
+    left = re.sub(rf"\b(?:no|zero|0|without|never had)\s+(?:(?:an|any|known|reported|prior|previous)\s+)*{_HURT}(?:\s*(?:or|and|,|/)\s*{_HURT})*(?:\s+(?:history|reported))?", "CLEAN", low)
+    left = re.sub(r"\bnone(?:\s+(?:reported|known|found|listed|shown|disclosed))?\b|\bclean\s+(?:vehicle\s+)?(?:history|carfax|autocheck|record|report|title)\b|\baccident[- ]free\b|^(?:no|zero|0|false|clean)$", "CLEAN", left)
+    return "yes" if "CLEAN" in left and not re.search(rf"{_HURT}|repair|salvage|rebuilt|total|flood|hail|wreck|crash|struck|minor|major|reported", left) else "no"
+
+
+def _plain(text):
+    return re.sub(r"[^a-z0-9]+", " ", str(text).lower()).strip()
 
 
 # -- the match
@@ -135,8 +178,8 @@ def match(want, ad, vin):
         top = want.get("price_top_car") or 0
         if price is None:
             add("price", "Price", "unknown", "Not stated")
-        elif price < want["price"]:
-            add("price", "Price", "yes", f"${price:,}, under ${want['price']:,}")
+        elif price <= want["price"]:
+            add("price", "Price", "yes", f"${price:,}, within ${want['price']:,}")
         elif price <= top and t in (want.get("top_car_trims") or []) and miles is not None and miles <= (want.get("top_car_miles") or 0):
             add("price", "Price", "yes", f"${price:,}, allowed for a low-mileage {t}")
         elif price <= top and (miles is None or not t):
@@ -160,8 +203,7 @@ def match(want, ad, vin):
         clean = re.search(r"\bclean\b", said, re.I) and not re.search(r"\bnot\b|rebuilt|salvage", said, re.I)
         add("title", "Title", "unknown" if not said else "yes" if clean else "no", said or "Not stated")
         said = str(ad.get("accidents") or "")
-        none = re.fullmatch(r"(?:0|none|no|zero|false)(?:\s+\w+){0,4}\.?", said.strip(), re.I)
-        add("accidents", "Accidents", "unknown" if not said else "yes" if none else "no", said or "Not stated")
+        add("accidents", "Accidents", accidents(said), said or "Not stated")
 
     n = {k: sum(c["state"] == k for c in out) for k in ("yes", "claimed", "maybe", "unknown", "no")}
     bad, must_bad = [c for c in out if c["state"] == "no"], [c for c in out if c["state"] == "no" and c["must"]]

@@ -19,6 +19,7 @@ SUV = make("5YJXZ9Z2", "G", "F", 2222)          # 2016 Model X
 THREE = make("5YJ3Z9ZA", "N", "F", 333333)      # 2022 Model 3
 
 
-WANT = {"home": "Springfield, IL", "models": ["Model S"], "years": [2016, 2017], "trims": ["100D", "90D", "75D"], "performance_cars": False, "free_supercharging": True,
-        "fsd_bought": True, "premium_connectivity": True, "computers": ["2.5", "3"], "price": 20000, "price_top_car": 25000, "top_car_trims": ["100D"], "top_car_miles": 60000,
-        "paint": ["blue", "gray"], "paint_maybe": ["black"], "seats": ["black"], "states_out": ["AK", "HI"]}
+# An invented want list
+WANT = {"home": "Springfield, IL", "states_out": ["MT", "ME"], "models": ["Model S"], "years": [2015, 2016, 2017], "trims": ["70D", "85D", "100D"], "performance_cars": False, "free_supercharging": True,
+        "fsd_bought": True, "premium_connectivity": True, "computers": ["2.5", "3"], "price": 31000, "price_top_car": 36000, "top_car_miles": 30000, "top_car_trims": ["100D"],
+        "paint": ["red", "white"], "paint_maybe": ["green"], "seats": ["tan"]}

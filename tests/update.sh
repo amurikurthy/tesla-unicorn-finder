@@ -13,14 +13,17 @@ rpc() { curl -fsS "http://127.0.0.1:$mcp/mcp" -H "Authorization: Basic $key" -H 
 web() { curl -fsS -H "Remote-User: sam" -H "Remote-Name: Sam" "$@"; }
 
 config() { docker exec finder python3 -c '
-import json; c = json.load(open("/config/config.json")); [c.pop(k, None) for k in ("accounts", "tesla_keys", "stop_at_cents", "connector_port")]; print(json.dumps(c, sort_keys=True))'; }
+import json; c = json.load(open("/config/config.json")); [c.pop(k, None) for k in ("accounts", "tesla_keys", "stop_at_cents", "connector_port", "want_list")]; print(json.dumps(c, sort_keys=True))'; }
 
 run "$old"
 curl -fs http://127.0.0.1:8081/healthz && mcp=8081
-csrf=$(web http://127.0.0.1:8080/preferences | grep -o 'name="csrf" value="[^"]*"' | head -1 | cut -d'"' -f4)
+csrf=$(web http://127.0.0.1:8080/connector | grep -o 'name="csrf" value="[^"]*"' | head -1 | cut -d'"' -f4)
 web -o /dev/null http://127.0.0.1:8080/connector --data-urlencode "csrf=$csrf" -d do=on
-vin=$(cd "$(dirname "$0")" && python3 -c 'import fakes; print(fakes.GOOD)')
+read -r vin gone < <(cd "$(dirname "$0")" && python3 -c 'import fakes; print(fakes.GOOD, fakes.PLAIN)')
 rpc save_found_cars "{\"cars\":[{\"vin\":\"$vin\",\"price\":19000,\"trim\":\"100D\",\"location\":\"Chicago, IL\"}]}" | grep -q added
+rpc save_found_cars "{\"cars\":[{\"vin\":\"$gone\",\"price\":9000,\"dismissed\":true}]}" | grep -q added
+# what the person is looking for: on the Preferences page up to version 2.0, through the connector since
+web -o /dev/null http://127.0.0.1:8080/preferences --data-urlencode "csrf=$csrf" --data-urlencode "home=Boulder, CO" -d models="Model S" -d price=17500 2>/dev/null && dismissed=1 || rpc set_want_list '{"home":"Boulder, CO","models":["Model S"],"price":17500}' | grep -q saved
 before=$(config)
 
 run "$new"
@@ -31,13 +34,17 @@ web http://127.0.0.1:8080/ | grep -q '\$19,000'
 ! docker exec finder grep -q "accounts\|locked:\|sample-secret" /config/config.json || { echo "The old Tesla key is still in the config file"; exit 1; }
 [ "$(docker exec finder sh -c 'grep Uid /proc/1/status | cut -f2')" = 10001 ] || { echo "Still root"; exit 1; }
 [ "$(docker inspect -f '{{.State.Restarting}}' finder)" = false ]
-# the list from the file carries over, and one saved on the page survives a restart
-prefs() { web http://127.0.0.1:8080/preferences; }
-prefs | grep -q 'value="Springfield, IL"'
-prefs | grep -q 'value="15500"'
-web -o /dev/null http://127.0.0.1:8080/preferences --data-urlencode "csrf=$csrf" --data-urlencode "home=Boulder, CO" -d price=17500
+# the list carries over, a dismissed car stays out of the way, and what's entered on the page survives a restart
+wants() { rpc list_found_cars '{}' | python3 -c 'import json, sys; w = json.loads(json.load(sys.stdin)["result"]["content"][0]["text"])["want_list"]; assert (w["home"], w["price"], w["models"]) == ("Boulder, CO", 17500, ["Model S"]), w'; }
+wants
+# only version 2.0 and older let Claude dismiss a car
+[ -z "${dismissed:-}" ] || rpc check_cars "{\"cars\":[{\"vin\":\"$gone\"}]}" | grep -q '\\"answer\\": \\"no\\"' || { echo "A dismissed car came back"; exit 1; }
+id=$(rpc list_found_cars "{\"vin\":\"$vin\"}" | grep -o '\\"id\\": [0-9]*' | head -1 | grep -o '[0-9]*')
+web -o /dev/null http://127.0.0.1:8080/edit --data-urlencode "csrf=$csrf" -d car="$id" -d price=16500
+web http://127.0.0.1:8080/answer --data-urlencode "csrf=$csrf" -d car="$id" -d answer=yes -d reasons=price -d words=Sample | grep -q "Interested: price. Sample"
 run "$new"
-prefs | grep -q 'value="Boulder, CO"'
-rpc list_found_cars '{}' | grep -q "$vin"
+wants
+back=$(rpc list_found_cars "{\"vin\":\"$vin\"}")
+for x in '\"now\": 16500' '\"ad_said\": 19000' '\"note\": \"Sample\"' '\"answer\": \"yes\"'; do grep -qF "$x" <<< "$back" || { echo "Lost in a restart: $x"; exit 1; }; done
 docker rm -f finder >/dev/null
 echo "Updated from $old to $new with everything kept."

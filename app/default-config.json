@@ -1,25 +1,6 @@
 {
   "web_port": 8080,
-  "want": {
-    "home": "",
-    "models": ["Model S", "Model X"],
-    "years": [],
-    "trims": [],
-    "performance_cars": true,
-    "free_supercharging": true,
-    "fsd_bought": false,
-    "premium_connectivity": false,
-    "computers": [],
-    "price": 0,
-    "price_top_car": 0,
-    "top_car_trims": [],
-    "top_car_miles": 0,
-    "paint": [],
-    "paint_maybe": [],
-    "seats": [],
-    "states_out": []
-  },
+  "want_list": {"models": ["Model S", "Model X"], "free_supercharging": true},
   "connector": {"person": null},
-  "people": {},
-  "preferences": {}
+  "people": {}
 }

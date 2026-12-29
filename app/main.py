@@ -12,15 +12,13 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pages as P
-import wants
 from mcp import Connector
-from service import Service
+from service import REASONS, Service
 from store import CantStart, Problem, Store
-from vin import clean
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = {"/static/style.css": "text/css; charset=utf-8", "/static/app.js": "text/javascript; charset=utf-8", "/static/icon.svg": "image/svg+xml"}
-CSP = (f"default-src 'none'; style-src 'self' 'sha256-{base64.b64encode(hashlib.sha256(P.DARK.encode()).digest()).decode()}'; script-src 'self'; img-src 'self'; form-action 'self'; "
+CSP = (f"default-src 'none'; connect-src 'self'; style-src 'self' 'sha256-{base64.b64encode(hashlib.sha256(P.DARK.encode()).digest()).decode()}'; script-src 'self'; img-src 'self'; form-action 'self'; "
        "base-uri 'none'; frame-ancestors 'none'")
 
 
@@ -52,7 +50,8 @@ class Base(BaseHTTPRequestHandler):
         self.send_response(code)
         for k, v in {"Content-Type": ctype, "Content-Length": str(len(raw)), "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
                      "Referrer-Policy": "same-origin", "Content-Security-Policy": CSP, "X-Frame-Options": "DENY", **(headers or {})}.items():
-            self.send_header(k, v)
+            for x in v if isinstance(v, list) else [v]:
+                self.send_header(k, x)
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(raw)
@@ -89,7 +88,7 @@ class Claude:
     tools = None
 
     def allowed(self):
-        """The person whose list Claude uses, or None after an answer was sent. The proxy checks the key first; this checks it again."""
+        """The person who let Claude in, or None after an answer was sent. The proxy checks the key first; this checks it again."""
         sent, conf = self.one("Authorization"), self.svc.store.connector()
         if not re.fullmatch(r"Basic\s+[A-Za-z0-9+/=]{16,}", sent, re.I):
             self.send(401, {"error": "No key arrived. Send Authorization: Basic followed by the base64 of username:password."})
@@ -158,9 +157,16 @@ class Web(Claude, Base):
     def me(self, who):
         return {**who, "csrf": self.svc.store.csrf(who["id"])}
 
-    def html(self, code, page):
+    def html(self, code, page, *cookies):
         once, self.shown = self.shown, False
-        self.send(code, page, "text/html; charset=utf-8", {"Set-Cookie": "say=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"} if once else None)
+        self.send(code, page, "text/html; charset=utf-8", {"Set-Cookie": ["say=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"] * once + list(cookies)})
+
+    def view(self, asked):
+        """Table or cards, and a cookie to keep the choice in this browser."""
+        if asked in P.VIEWS:
+            return asked, [f"view={asked}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax"]
+        m = re.search(r"(?:^|;\s*)view=(\w+)", self.headers.get("Cookie") or "")
+        return (m[1] if m and m[1] in P.VIEWS else P.VIEWS[0]), []
 
     def extra(self, notice=None):
         self.svc.store.settings()
@@ -202,20 +208,18 @@ class Web(Claude, Base):
         who = self.person()
         if not who:
             return self.html(401, P.page("Sign-in needed", '<div class="empty"><h1>This site needs a login in front of it</h1><p>It opens once your login proxy, such as Pangolin, says who you are. '
-                                         "A PIN or a shared link isn't enough, because everyone has their own preferences.</p></div>", version=SHOWN))
+                                         "A PIN or a shared link isn't enough, because those don't say who someone is.</p></div>", version=SHOWN))
         q = {k: v[0] for k, v in urllib.parse.parse_qs(self.path.partition("?")[2]).items()}
         svc, me = self.svc, self.me(who)
         if path == "/api/found":
-            return self.send(200, {"cars": svc.found(dismissed=q.get("dismissed") == "1", person=who["id"])})
+            return self.send(200, {"cars": svc.found()})
         if path.startswith("/api/"):
             return self.send(404, {"error": "not found"})
         notice = self.said()
         kw = self.extra(notice)
         if path == "/":
-            gone = q.get("dismissed") == "1"
-            return self.html(200, P.found(me, svc.found(dismissed=gone, person=who["id"]), gone, svc.store.want_from(who["id"]) == "none", **kw))
-        if path == "/preferences":
-            return self.html(200, P.preferences(me, svc.store.want(who["id"]), svc.store.want_from(who["id"]), **kw))
+            view, keep = self.view(q.get("view"))
+            return self.html(200, P.found(me, svc.found(), view, bool(svc.store.connector().get("person")), **kw), *keep)
         if path == "/connector":
             return self.html(200, P.claude(me, svc.store.connector(), **kw))
         return self.html(404, P.page("Not found", '<div class="empty"><h1>There\'s no page here</h1></div>', me, **kw))
@@ -245,18 +249,27 @@ class Web(Claude, Base):
             many = {}
         f = {k: v[0] for k, v in many.items()}
         if not hmac.compare_digest(f.get("csrf", "").encode(), svc.store.csrf(pid).encode()):
-            return self.go("/", "That page was out of date. Try again.", "bad")
-        back = path if path in ("/preferences", "/connector") else "/"
+            return self.send(409, {"problem": "That page was out of date. Reload it and try again."}) if path == "/answer" else self.go("/", "That page was out of date. Try again.", "bad")
+        num = lambda k: int(f[k]) if re.fullmatch(r"\d{1,12}", f.get(k, "")) else 0
+        back = path if path == "/connector" else f"/#c{num('car')}" if num("car") else "/"
         try:
-            if path == "/preferences":
-                want, wrong = wants.read(many, svc.store.want(pid))
-                if wrong:
-                    return self.html(400, P.preferences(self.me(who), want, "typed", **self.extra(("bad", " ".join(wrong) + " Nothing was saved yet."))))
-                svc.store.save_want(pid, want)
-                return self.go("/", "Saved. Cars are ranked by your list now.")
-            if path == "/dismiss":
-                svc.store.dismiss(clean(f.get("vin")), f.get("on") == "1")
-                return self.go("/", "Dismissed." if f.get("on") == "1" else "It's back on the list.")
+            if path == "/answer":  # interested or not, saved without leaving the page
+                try:
+                    if f.get("answer") not in ("yes", "no", ""):
+                        raise Problem("Pick interested or not interested.")
+                    svc.store.answer(num("car"), f["answer"] or None, [x for x in many.get("reasons", []) if x in REASONS], P.words(f.get("words"), 300) or None)
+                    return self.send(200, {"say": P.verdict(svc.store.found(cid=num("car"))[0])})
+                except Problem as e:
+                    return self.send(400, {"problem": str(e)})
+            if path == "/edit":
+                if f.get("do") == "back":
+                    svc.store.hand_back(num("car"))
+                    return self.go(back, "This car shows what the ad says again.")
+                cid, say = svc.edit(num("car"), f)
+                return self.go(f"/#c{cid}", say)
+            if path == "/same":
+                cid = svc.store.settle(num("car"), num("other"), f.get("do") == "same")
+                return self.go(f"/#c{cid}", "Those two are one car now, with both ads." if f.get("do") == "same" else "Noted. They stay two cars.")
             if path == "/connector":
                 now, do = svc.store.connector().get("person"), f.get("do")
                 if now not in (None, pid):

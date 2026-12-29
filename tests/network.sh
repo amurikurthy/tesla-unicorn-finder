@@ -12,7 +12,7 @@ for _ in $(seq 30); do from -f "http://$app:8080/healthz" && ok=1 && break; slee
 code() { from -o /dev/null -w '%{http_code}' "$@"; }
 [ "$(code "http://$app:8080/")" = 401 ] || { echo "The page opened without a login"; exit 1; }
 [ "$(code -H 'Remote-User: sam' "http://$app:8080/")" = 200 ] || { echo "The page didn't open with a login"; exit 1; }
-from -H 'Remote-User: sam' "http://$app:8080/" | grep -q "Set your preferences" || { echo "A first visit doesn't point to Preferences"; exit 1; }
+from -H 'Remote-User: sam' "http://$app:8080/" | grep -q "Let Claude in" || { echo "A first visit doesn't say how to let Claude in"; exit 1; }
 [ "$(code -X POST -H 'Content-Type: application/json' -d '{}' "http://$app:8080/mcp")" = 401 ] || { echo "The connector answered without a key"; exit 1; }
 [ "$(code -H 'Remote-User: sam' -H 'Authorization: Basic c2FtcGxlOnNhbXBsZS1rZXk=' "http://$app:8080/")" = 403 ] || { echo "The page opened with a key"; exit 1; }
 [ -z "$(docker port "$app")" ] || { echo "A port is published"; exit 1; }

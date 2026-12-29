@@ -8,11 +8,15 @@ It was made for the cars that could have come with **free Supercharging that tra
 
 ## What it does
 
-- **Found cars.** One shared list of cars seen in ads, with price history, distance, and a button that opens each ad.
-- **The VIN, ready to copy.** Every car shows its VIN with a copy button. A misread VIN is flagged, because its check digit doesn't add up.
-- **Ranked for you.** Everyone sets their own preferences, and cars are ranked by the list of whoever is looking. Green is good, orange is a concern, gray is unknown.
+- **One table of found cars.** A row for each car: a small drawing in its paint color, VIN, where it was found, price, miles, distance, colors, computers, perks, title, whether it's still for sale, and Claude's recommendation. A `?` means the ad doesn't say. Click a row for everything else, or switch to cards.
+- **The VIN, ready to copy.** A misread VIN is flagged, because its check digit doesn't add up. A car whose ad hides the VIN can be saved without one, and you add it later.
+- **One row per car.** The same ad is always the same car. Without a VIN, ads are compared by year, trim, colors, miles and place. When it's clear, the ads share a row. When it isn't, both stay and are marked **Same car?**, and you decide.
+- **You can fix anything.** The pencil in a row, or a double click, makes every field editable. What you set stays, whatever Claude saves later.
+- **Interested or not.** One click in the row, with a reason and a note if you like. Claude can read your answers, and can't change them.
+- **Ranked by what you want.** Claude keeps the list of what you're looking for. Tell Claude, and there's no form to fill in. Green is good, orange is a concern, gray is unknown.
 - **What the VIN already says.** Model, year, and for a 2016 or 2017 Model S about when it was built, so you can see which cars are early enough for SC01 before you spend a check on them.
-- **Claude's call.** Claude can say whether a car is worth checking, and why.
+
+The pictures are drawings, not photos. The real photos are one click away, at the ad.
 
 It looks nothing up. It never calls Tesla, SC01 Check or anything else, and there's no key to add.
 
@@ -43,7 +47,7 @@ services:
     environment:
       - TZ=Etc/UTC
     volumes:
-      - ../config:/config                                  # preferences, written by the site
+      - ../config:/config                                  # the want list, written by the site
       - ../data:/data                                      # the found cars
 
   # Pangolin CLI as a site. It reaches the app by name: tesla-unicorn-finder, port 8080
@@ -67,7 +71,7 @@ networks:
 docker compose up -d
 ```
 
-That's the only file you need. The first start makes two folders next to `docker`: `config` for preferences, and `data` for the found cars. You never have to edit anything in them.
+That's the only file you need. The first start makes two folders next to `docker`: `config` for the want list, and `data` for the found cars. You never have to edit anything in them.
 
 ### 2. The address
 
@@ -108,25 +112,33 @@ From the `docker` folder:
 docker compose pull && docker compose up -d
 ```
 
-That's all. Preferences and cars live in `config` and `data`, and survive. A newer version upgrades the saved data when it starts, and first keeps a copy of the old data beside it. If an upgrade fails, the page says so and the old data is left as it was. The version is at the bottom of every page.
+That's all. The want list and the cars live in `config` and `data`, and survive. A newer version upgrades the saved data when it starts, and first keeps a copy of the old data beside it. If an upgrade fails, the page says so and the old data is left as it was. The version is at the bottom of every page.
 
-**Coming from version 1:** Tesla lookups are gone. Found cars, preferences and a connector you'd already let in carry over. Saved Tesla app keys are deleted from the config on the first start, and Tesla's old answers stay only in the copy of the old data, `data/cars.db.before-3-…`, which you can delete. The Pangolin rule for Tesla's public key isn't needed any more, so delete it. The connector moved from port 8081 to `/mcp` on the page's own address, so a second Pangolin resource for it can go too.
+**Coming from version 2.0:** the Preferences page is gone, and the list Claude used becomes the one list for everyone on the site. Dismissed cars are now ones you're not interested in. **From version 1**, Tesla lookups are gone too: saved Tesla app keys are deleted from the config on the first start, the Pangolin rule for Tesla's public key can go, and the connector is at `/mcp` on the page's own address instead of port 8081.
 
-## Your preferences
+**Starting over:** stop the containers, delete the `config` and `data` folders, and start again. Then press **Let Claude in** on the page. Claude's connector keeps working with the key it has, since the site remembers the first key that arrives. Tell Claude your town and what you're looking for, because the want list starts out empty but for Model S and X with free Supercharging.
 
-Open **Preferences** on the page and fill in what matters to you: your town, models, years, trims, must-haves, price, colors and states to leave out. Anything left empty isn't checked. Claude uses the list of the person who let it in.
+## What you're looking for
 
-There's no file to edit. The site keeps preferences in `config/config.json`. A `want` list typed into that file for an older version still works, for anyone who hasn't saved their own yet.
+Tell Claude: your town, years, trims, must-haves, colors, states to leave out, and a price limit if you have one. It keeps the list with `set_want_list`, and every car is measured against it. A rule that isn't there counts against no car, so without a price limit no car is too expensive.
 
 ## What Claude can call
 
 | Tool | What it does |
 | --- | --- |
+| `check_cars` | Before opening ads: up to 100 search results at once, each known, maybe or new. |
 | `save_found_cars` | Add or update up to 50 cars. |
-| `list_found_cars` | Found cars, best match for you first, and your preferences. |
+| `list_found_cars` | Cars, best match first, with everything you entered, and the want list. |
+| `set_want_list` | Replace the want list. |
 
-Fields for `save_found_cars`. Only `vin` is required, and anything the ad doesn't say should be left out:
-`vin`, `vin_from`, `year`, `model`, `trim`, `paint`, `interior`, `options`, `autopilot`, `fsd`, `free_supercharging`, `premium_connectivity`, `computer`, `mcu`, `title_status`, `accidents`, `miles`, `price`, `seller`, `location` ("City, ST"), `marketplace`, `link`, `found`, `seen`, `note`, `call` ("look it up" or "skip it"), `why`, `not_a_match` (true needs a `why`, and puts the car at the bottom), `dismissed`.
+Everything on the page can be read through `list_found_cars`: your answers with reasons and notes, what you corrected and what the ad said, price history, and cars that are gone. It can return one car (`vin`, `id` or `link`), only what you changed since a time (`changed_since`), only answered cars (`answered`, `answer`), or the ads checked longest ago (`to_recheck`).
+
+Fields for `save_found_cars`. Each car needs a `vin`, or the ad's `link` when it shows none. Anything the ad doesn't say should be left out:
+`vin`, `id` (a car's number, to update that one), `vin_from`, `year`, `model`, `trim`, `paint`, `interior`, `options`, `autopilot`, `fsd`, `free_supercharging`, `premium_connectivity`, `computer`, `mcu`, `screen_checked` (whether a photo of the software screen was read), `title_status`, `accidents`, `miles`, `price`, `seller`, `location` ("City, ST"), `marketplace`, `seen_on` (a site that only copies the ad), `link`, `status` ("for sale", "sold", "gone" or "couldn't check"), `found`, `seen`, `note`, `call` ("look it up" or "skip it"), `why`, `not_a_match` (true needs a `why`, and puts the car near the bottom).
+
+A car seen again needs only its `id` or `link`, and its `price`. One whose ad is over needs only its `id` or `link`, and its `status`.
+
+Fields for `set_want_list`, all optional: `home`, `states_out`, `models`, `years`, `trims`, `performance_cars`, `free_supercharging`, `fsd_bought`, `premium_connectivity`, `computers`, `price`, `price_top_car`, `top_car_miles`, `top_car_trims`, `paint`, `paint_maybe`, `seats`. It replaces the whole list, except that `home` and `states_out` stay when they're left out.
 
 The page also gives the list as JSON, behind the same login: `GET /api/found`.
 
@@ -137,4 +149,4 @@ The page also gives the list as JSON, behind the same login: `GET /api/found`.
 
 ## Sources
 
-Town locations are from [GeoNames](https://www.geonames.org) (CC BY 4.0).
+Town locations are from [GeoNames](https://www.geonames.org) (CC BY 4.0), with a few townships added. The drawings are our own.
