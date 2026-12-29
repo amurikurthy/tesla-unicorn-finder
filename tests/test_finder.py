@@ -557,6 +557,22 @@ class Site(Case):
         x = '"><script>alert(1)</script>'
         self.assertNotIn("<script>alert", self.ask("POST", "/preferences", {"csrf": self.csrf(), "home": x, "states_out": x, "price": x[:12]})[1])
 
+    def test_access_granted_later_works_at_once(self):
+        granted, signins = [False], []
+        def answer(method, url, headers=None, **k):
+            if "oauth2" in url:
+                signins.append(1)
+                return 200, {"access_token": f"t{len(signins)}-{granted[0]}", "expires_in": 28800}
+            return (200, {"response": {"vin": GOOD}}) if headers["Authorization"].endswith("True") else (403, {"error": "Unauthorized missing scopes"})
+        t = T.Tesla(http=answer)
+        with self.assertRaises(T.TeslaError):
+            t.specs("k", "id", "secret", GOOD)
+        self.assertEqual(len(signins), 1)
+        granted[0] = True
+        self.assertEqual(t.specs("k", "id", "secret", GOOD)["vin"], GOOD)
+        t.specs("k", "id", "secret", GOOD)
+        self.assertEqual(len(signins), 2)  # a good sign-in is still kept
+
     def test_a_message_shows_once(self):
         r = self.ask("POST", "/preferences", {"csrf": self.csrf(), "price": "18500"})
         sent = r[2]["Set-Cookie"]

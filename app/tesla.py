@@ -170,6 +170,8 @@ class Tesla:
             if rec.get("vin") and str(rec["vin"]).upper() != vin:
                 raise TeslaError("unclear", "Tesla answered with a different car's record, so it wasn't saved. The lookup is counted.")
             return rec
+        if st in (401, 403, 412):
+            self.forget(key)  # a sign-in keeps the access it was given, so the next lookup asks for a new one
         if st == 404:
             raise TeslaError("none", "Tesla has no record for this VIN. Nothing was charged.")
         text = {401: "Tesla didn't accept this account's key.",
