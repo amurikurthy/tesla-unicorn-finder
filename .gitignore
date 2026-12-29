@@ -1,6 +1,5 @@
 __pycache__/
-/config/*
-!/config/config.example.json
+/config/
 /data/
 *.db
 *.key

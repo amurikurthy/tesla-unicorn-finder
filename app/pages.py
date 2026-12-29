@@ -38,7 +38,7 @@ def usd(cents):
 
 
 def page(title, body, me=None, here="", version="", notice=None, trouble=None):
-    nav = "".join(f'<a href="{u}"{" aria-current=page" if here == u else ""}>{t}</a>' for u, t in (("/", "Found cars"), ("/cars", "Looked up"), ("/accounts", "Accounts"))) if me else ""
+    nav = "".join(f'<a href="{u}"{" aria-current=page" if here == u else ""}>{t}</a>' for u, t in (("/", "Found cars"), ("/cars", "Looked up"), ("/preferences", "Preferences"), ("/accounts", "Accounts"))) if me else ""
     who = ""
     if me:
         left = " · ".join(f"{e(a['name'])} {usd(a['left_cents'])}" for a in me["accounts"]) or "no Tesla account yet"
@@ -130,7 +130,7 @@ def _place(c):
     return e(ad["location"]) + (far if c["home"] else "")
 
 
-def found(me, cars, dismissed, **kw):
+def found(me, cars, dismissed, ask=False, **kw):
     trims = sorted({c["ad"]["trim"] for c in cars if c["ad"].get("trim")})
     markets = sorted({a.get("marketplace") for c in cars for a in c["ad"].get("ads", [c["ad"]]) if a.get("marketplace")})
     opt = lambda xs: "".join(f'<option>{e(x)}</option>' for x in xs)
@@ -143,7 +143,8 @@ def found(me, cars, dismissed, **kw):
         '<div class="empty"><h2>No cars here yet</h2><p>Claude can save cars it finds in ads here. Until then, open any VIN above.</p></div>' if not dismissed else '<div class="empty"><h2>Nothing dismissed</h2></div>')
     far = '<p class="hint">Distances are straight-line from ' + e(cars[0]["home"]) + ", so the drive is longer.</p>" if cars and cars[0]["home"] else ""
     other = '<a href="/">Back to found cars</a>' if dismissed else '<a href="/?dismissed=1">Dismissed cars</a>'
-    return page("Dismissed cars" if dismissed else "Found cars", f'{"" if dismissed else vin_box(focus=False)}<div class="head"><h1>{"Dismissed cars" if dismissed else "Found cars"}</h1>{other}</div>{tools}{far}<div id="list">{rows}</div>', me, "/", **kw)
+    tell = '<section class="ask"><h2>What are you looking for?</h2><p>Set your town, trims, price and must-haves, and cars are ranked for you.</p><a class="button" href="/preferences">Set your preferences</a></section>' if ask and not dismissed else ""
+    return page("Dismissed cars" if dismissed else "Found cars", f'{tell}{"" if dismissed else vin_box(focus=False)}<div class="head"><h1>{"Dismissed cars" if dismissed else "Found cars"}</h1>{other}</div>{tools}{far}<div id="list">{rows}</div>', me, "/", **kw)
 
 
 def _found_row(me, c):
@@ -273,3 +274,37 @@ def accounts(me, everyone, connector, month, stop, **kw):
 <label>Client ID <input name="client_id" maxlength="200" required autocomplete="off" spellcheck="false"></label><label>Client secret <input name="client_secret" type="password" maxlength="400" required autocomplete="new-password"></label>
 <button>Add it</button><p class="hint">Only add an app from your own Tesla account. Tesla's agreement doesn't allow sharing keys. Yours is locked before it's saved, is never shown again, and nobody else here can use it.</p></form></section>
 {f"<section><h2>Everyone else</h2><ul class=plain>{others}</ul></section>" if others else ""}<section><h2>Claude's connector</h2>{claude}</section>""", me, "/accounts", **kw)
+
+
+def _chips(key, want):
+    import wants
+    now = [str(x) for x in want.get(key) or []]
+    return '<div class="chips">' + "".join(f'<label><input type="checkbox" name="{key}" value="{e(x)}"{" checked" if x in now else ""}> {e(x[:1].upper() + x[1:])}</label>' for x in wants.choices(key, now)) + "</div>"
+
+
+def _group(title, hint, body):
+    return f'<fieldset><legend>{title}</legend>{f"<p class=hint>{hint}</p>" if hint else ""}{body}</fieldset>'
+
+
+def preferences(me, want, source, **kw):
+    import wants
+    tick = lambda k, t: f'<label><input type="checkbox" name="{k}" value="1"{" checked" if want.get(k) else ""}> {t}</label>'
+    num = lambda k, t, sign="": f'<label>{t} <span class="money">{sign}<input name="{k}" inputmode="numeric" maxlength="12" value="{e(want.get(k) or "")}"></span></label>'
+    low = wants.oldest(want.get("computers"))
+    comp = "".join(f'<option value="{v}"{" selected" if v == low else ""}>{t}</option>' for v, t in wants.COMPUTERS)
+    top = any(want.get(k) for k in ("price_top_car", "top_car_miles", "top_car_trims"))
+    intro = {"none": "Nothing is set yet. Fill in what matters to you and leave the rest.", "file": "This list comes from the site's config file. Save it to make it your own.",
+             "own": "Only your own view is ranked by this list. Everyone else has theirs."}.get(source, "")
+    body = f"""<div class="head"><h1>Preferences</h1></div>{f'<p class="hint">{intro}</p>' if intro else ""}
+<form method="post" action="/preferences" class="prefs" autocomplete="off"><input type="hidden" name="csrf" value="{e(me["csrf"])}">
+<section><h2>Must-haves</h2>{_group("Perks", "A car without one of these isn't a match.", '<div class="chips wide">' + "".join(tick(k, t) for k, t in wants.MUSTS) + "</div>")}
+<label class="field">Oldest Autopilot computer you'd take <select name="computer">{comp}</select><small>Newer ones always count.</small></label></section>
+<section><h2>The car</h2>{_group("Models", "Leave any row empty to take them all.", _chips("models", want))}{_group("Model years", "", _chips("years", want))}
+{_group("Battery trims, Model S and X", "", _chips("trims", want))}<div class="chips wide">{tick("performance_cars", "Performance cars are fine, like a P90D")}</div></section>
+<section><h2>Price</h2><div class="row">{num("price", "Under", "$")}</div><details{" open" if top else ""}><summary>Pay more for a low-mileage top trim</summary>
+<div class="row">{num("price_top_car", "Up to", "$")}{num("top_car_miles", "With at most this many miles")}</div>{_group("For these trims", "", _chips("top_car_trims", want))}</details></section>
+<section><h2>Colors</h2>{_group("Paint you want", "Leave both paint rows empty to take any color.", _chips("paint", want))}{_group("Paint you'd take at the right price", "", _chips("paint_maybe", want))}{_group("Seats", "", _chips("seats", want))}</section>
+<section><h2>Location</h2><label class="field">Your town <input name="home" maxlength="80" value="{e(want.get("home"))}" placeholder="Springfield, IL"><small>For the distance to each car.</small></label>
+<label class="field">States to leave out <input name="states_out" maxlength="80" value="{e(", ".join(map(str, want.get("states_out") or [])))}" placeholder="AK, HI"></label></section>
+<p class="save"><button>Save preferences</button></p></form>"""
+    return page("Preferences", body, me, "/preferences", **kw)

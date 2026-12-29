@@ -14,7 +14,7 @@ from cryptography.fernet import Fernet, InvalidToken
 CREDIT = 1000        # Tesla's monthly discount per account, in cents
 PRICE = 10           # one specs lookup, in cents
 HERE = os.path.dirname(os.path.abspath(__file__))
-OURS = ("connector", "people", "accounts")   # the only parts of the config file the site itself writes
+OURS = ("connector", "people", "accounts", "preferences")   # the only parts of the config file the site itself writes
 
 # Every change to the saved data's shape is one more step here. Never edit a step that has shipped.
 STEPS = ["""
@@ -134,7 +134,7 @@ class Store:
 
     def _load(self):
         if not os.path.exists(self.path):
-            self._write(self.path, (json.dumps(self.defaults, indent=2) + "\n").encode())
+            self._write(self.path, (json.dumps({k: v for k, v in self.defaults.items() if k != "want"}, indent=2) + "\n").encode())
         try:
             raw = self._read()
             cfg = merge(self.defaults, raw)
@@ -199,6 +199,25 @@ class Store:
 
     def name(self, pid):
         return (self.cfg["people"].get(pid) or {}).get("name") or "Someone"
+
+    # -- want lists, one for each person
+    def want(self, pid=None):
+        """This person's own list. Until they save one, a `want` in the config file is used, and without that the defaults."""
+        with self.lock:
+            cfg = self.settings()
+            own = cfg["preferences"].get(pid) if pid else None
+            return merge(self.defaults["want"], own) if isinstance(own, dict) else cfg["want"]
+
+    def want_from(self, pid):
+        """Where that list comes from: own, file or none. The defaults, also as an older version wrote them to the file, are none."""
+        with self.lock:
+            cfg = self.settings()
+            return "own" if isinstance(cfg["preferences"].get(pid), dict) else "file" if cfg["want"] != self.defaults["want"] else "none"
+
+    def save_want(self, pid, want):
+        with self.lock:
+            self.settings()["preferences"][pid] = want
+            self.save()
 
     # -- accounts
     def accounts(self, owner=None):

@@ -17,7 +17,7 @@ It was made for the cars that could have come with SC01: Model S from 2012 and M
 - **Never pays twice.** Every car is saved and shared with everyone on the site. Opening it again is free.
 - **Several people, several accounts.** Everyone adds their own Tesla app and picks which of their own accounts pays. Nobody can use or see anyone else's key.
 - **Stops before the credit runs out.** Tesla gives each account $10 of credit a month, and a lookup costs $0.10. Each account stops at $9 here.
-- **Found cars.** A shared database of cars seen in ads, ranked against your want list, with distance, price history, a button that opens the ad, and a button to look the car up. What the ad says stays apart from what Tesla says, and a perk the ad missed stands out. Green is good, orange is a concern, gray is unknown.
+- **Found cars.** A shared database of cars seen in ads, ranked against your preferences, with distance, price history, a button that opens the ad, and a button to look the car up. What the ad says stays apart from what Tesla says, and a perk the ad missed stands out. Green is good, orange is a concern, gray is unknown.
 - **A connector for Claude.** Claude can save cars it finds, read the lists, and look up VINs with your accounts only.
 
 ## It has to sit behind a login
@@ -54,7 +54,7 @@ services:
     environment:
       - TZ=Etc/UTC
     volumes:
-      - ../config:/config                                  # config.json: accounts and settings
+      - ../config:/config                                  # accounts and preferences, written by the site
       - ../data:/data                                      # saved cars, and the key that locks the accounts
 
   # Pangolin CLI as a site. It reaches the app by name: tesla-unicorn-finder, ports 8080 and 8081
@@ -78,7 +78,7 @@ networks:
 docker compose up -d
 ```
 
-That's the only file you need. The first start makes two folders next to `docker`: `config` with `config.json` in it, and `data` for the saved cars.
+That's the only file you need. The first start makes two folders next to `docker`: `config` for accounts and preferences, and `data` for the saved cars. You never have to edit anything in them.
 
 ### 3. The page's address
 
@@ -118,30 +118,18 @@ docker compose pull && docker compose up -d
 
 That's all. Settings, accounts and cars live in `config` and `data`, and survive. A newer version upgrades the saved data when it starts, and first keeps a copy of the old data beside it. If an upgrade fails, the page says so and the old data is left as it was. The version is at the bottom of every page.
 
-## Your want list
+## Your preferences
 
-Edit `want` in `config/config.json`. It's read again on the next page load. Anything left empty isn't checked.
+Open **Preferences** on the page and fill in what matters to you: your town, models, years, trims, must-haves, price, colors and states to leave out. Anything left empty isn't checked. Everyone has their own list, and found cars are ranked by the list of whoever is looking. Claude uses the list of the person whose accounts it uses.
 
-| Setting | What it does |
-| --- | --- |
-| `home` | Your town, like `"Springfield, IL"`. Distances are straight-line and worked out offline. |
-| `models`, `years`, `trims` | What counts as a match, like `["Model S"]`, `[2016, 2017]`, `["90D", "100D"]` |
-| `performance_cars` | `false` counts P cars as a miss |
-| `free_supercharging`, `fsd_bought`, `premium_connectivity` | `true` makes it a must |
-| `computers` | Autopilot computers that count, like `["2.5", "3"]`. Newer ones always count. |
-| `price` | Your limit |
-| `price_top_car`, `top_car_trims`, `top_car_miles` | A higher limit for these trims under this many miles |
-| `paint`, `paint_maybe`, `seats` | Colors: blue, gray, silver, black, white, red, brown, green. Seats: black, white, tan, gray. |
-| `states_out` | States to leave out, like `["AK", "HI"]` |
-
-Other settings: `stop_at_cents` is each account's monthly stop, never above 990. `web_port` and `connector_port` need a restart.
+There's no file to edit. The site keeps accounts and preferences in `config/config.json`, with the keys locked. A `want` list typed into that file for an older version still works, for anyone who hasn't saved their own yet.
 
 ## What Claude can call
 
 | Tool | What it does |
 | --- | --- |
 | `save_found_cars` | Add or update up to 50 cars. Free. |
-| `list_found_cars` | Found cars, best match first. Free. |
+| `list_found_cars` | Found cars, best match for you first, and your preferences. Free. |
 | `look_up_vins` | Up to 20 VINs. Saved ones are free, and nothing is spent unless `use_credit` is true. |
 | `list_cars` | Every car looked up so far. Free. |
 | `credit_left` | Estimated credit on each of your accounts. Free. |

@@ -18,6 +18,7 @@ import match as M
 import report as R
 import store as S
 import vin as V
+import wants
 from service import Service
 
 ANN, BOB = "user:ann", "user:bob"
@@ -264,6 +265,52 @@ class Found(Case):
         self.assertEqual(sv.found()[0]["vin"], GOOD)
 
 
+class Wants(Case):
+    def test_everyone_has_their_own_list(self):
+        sv, *_ = self.ready()
+        st = sv.store
+        self.assertEqual((st.want(ANN)["home"], st.want_from(ANN)), ("Springfield, IL", "file"))
+        sv.save_found({"vin": SUV, "price": 9000, "location": "Denver, CO"}, "x"), sv.save_found({"vin": GOOD, "trim": "100D", "price": 15000, "location": "Denver, CO"}, "x")
+        st.save_want(BOB, {"home": "Boulder, CO", "models": ["Model X"], "free_supercharging": False})
+        self.assertEqual([sv.found(person=p)[0]["vin"] for p in (ANN, BOB)], [GOOD, SUV])
+        self.assertLess(sv.found(person=BOB)[0]["miles_away"], 40)
+        self.assertGreater(sv.found(person=ANN)[0]["miles_away"], 500)
+        self.assertEqual((st.want_from(BOB), st.want_from(ANN)), ("own", "file"))
+        sv = self.service()  # after a restart
+        self.assertEqual((sv.store.want(BOB)["models"], sv.store.want(ANN)["models"]), (["Model X"], WANT["models"]))
+
+    def test_a_new_site_has_no_list_yet(self):
+        os.remove(self.c + "/config.json")
+        sv = self.service()
+        self.assertNotIn("want", json.load(open(self.c + "/config.json")))
+        self.assertEqual((sv.store.want_from(ANN), sv.store.want(ANN)["free_supercharging"]), ("none", True))
+        raw = json.load(open(self.c + "/config.json"))
+        raw["want"] = sv.store.defaults["want"]  # as version 1.0 wrote it
+        time.sleep(0.01)
+        self.write(raw)
+        self.assertEqual(sv.store.want_from(ANN), "none")
+
+    def test_reading_the_form(self):
+        now = S.merge(S.Store(self.c, self.d).defaults["want"], WANT)
+        full = {"home": ["Springfield, IL"], "models": ["Model S"], "years": ["2016", "2017", "x"], "trims": ["90D"], "performance_cars": ["1"], "fsd_bought": ["1"], "computer": ["2.5"],
+                "price": ["$20,000"], "price_top_car": ["25k"], "top_car_miles": ["60000"], "top_car_trims": ["100D"], "paint": ["blue"], "paint_maybe": ["blue", "black"], "seats": ["black"], "states_out": ["Alaska, hi"]}
+        want, wrong = wants.read(full, now)
+        self.assertEqual(wrong, [])
+        self.assertEqual((want["years"], want["computers"], want["price"], want["price_top_car"], want["paint_maybe"], want["states_out"], want["free_supercharging"]),
+                         ([2016, 2017], ["2.5", "3"] if wants.oldest(now["computers"]) == "2.5" else ["2.5", "3", "4"], 20000, 25000, ["black"], ["AK", "HI"], False))
+        self.assertEqual(wants.read({}, now)[1], [])
+        for bad, word in (({"home": ["Nowhereville, ZZ"]}, "town"), ({"price": ["cheap"]}, "number"), ({"states_out": ["Narnia"]}, "Narnia"), ({"price": ["20000"], "price_top_car": ["25000"]}, "mileage")):
+            want, wrong = wants.read(bad, now)
+            self.assertIn(word, wrong[0])
+
+    def test_performance_cars_and_colors(self):
+        level = lambda want, ad: {c["key"]: c["state"] for c in M.match(want, ad, GOOD, None)["checks"]}
+        self.assertEqual(level({"performance_cars": False}, {"trim": "P100D"})["trim"], "no")
+        self.assertEqual(level({"performance_cars": True, "trims": ["100D"]}, {"trim": "P100D"})["trim"], "yes")
+        self.assertEqual(level({"performance_cars": True, "trims": ["75D"]}, {"trim": "P100D"})["trim"], "no")
+        self.assertEqual(level({"paint_maybe": ["black"]}, {"paint": "Black"})["paint"], "maybe")
+
+
 class Upgrades(Case):
     def test_older_data_is_copied_then_upgraded(self):
         sv, a, _ = self.ready()
@@ -432,6 +479,42 @@ class Site(Case):
         for look, label in (("warn", "Title"), ("unk", "FSD, bought"), ("good", "Year")):
             self.assertRegex(page, f'<li class="{look}">.{{0,400}}?<b>{label}')
         self.assertIn("background:#111719", self.ask("GET", "/", who=None)[1])
+
+    def test_preferences_page(self):
+        self.assertNotIn("What are you looking for?", self.ask("GET", "/")[1])  # a list in the config file counts
+        page = self.ask("GET", "/preferences")[1]
+        for on in ('name="models" value="Model S" checked', 'name="years" value="2016" checked', 'value="Springfield, IL"', "comes from the site's config file"):
+            self.assertIn(on, page)
+        r = self.ask("POST", "/preferences", {"csrf": self.csrf(), "home": "Atlantis", "models": "Model X", "price": "18500"})
+        self.assertEqual(r[0], 400)
+        for kept in ("Atlantis", 'value="18500"', 'value="Model X" checked', "Nothing was saved yet"):
+            self.assertIn(kept, r[1])
+        r = self.ask("POST", "/preferences", {"csrf": self.csrf(), "home": "Boulder, CO", "models": "Model X", "price": "18500"})
+        self.assertEqual((r[0], r[2]["Location"]), (303, "/"))
+        self.assertIn('value="Boulder, CO"', self.ask("GET", "/preferences")[1])
+        self.assertIn('value="Springfield, IL"', self.ask("GET", "/preferences", who="Bob")[1])
+        self.assertEqual(self.ask("POST", "/preferences", {"csrf": self.csrf("Bob"), "home": "Reno, NV"})[2]["Location"], "/")
+        self.assertIn('value="Boulder, CO"', self.ask("GET", "/preferences")[1])
+        self.assertEqual(self.ask("GET", "/preferences", who=None)[0], 401)
+        x = '"><script>alert(1)</script>'
+        self.assertNotIn("<script>alert", self.ask("POST", "/preferences", {"csrf": self.csrf(), "home": x, "states_out": x, "price": x[:12]})[1])
+
+    def test_first_visit_points_to_preferences(self):
+        os.remove(self.c + "/config.json")
+        with open(self.c + "/config.json", "w") as f:
+            json.dump({"web_port": 0, "connector_port": 0}, f)
+        self.start()
+        self.assertIn('href="/preferences">Set your preferences', self.ask("GET", "/")[1])
+        self.ask("POST", "/preferences", {"csrf": self.csrf(), "models": "Model S"})
+        self.assertNotIn("What are you looking for?", self.ask("GET", "/")[1])
+
+    def test_connector_uses_its_persons_list(self):
+        self.add()
+        self.ask("POST", "/connector", {"csrf": self.csrf(), "do": "on"})
+        self.ask("POST", "/preferences", {"csrf": self.csrf(), "home": "Boulder, CO", "models": "Model S"})
+        self.tool("save_found_cars", cars=[{"vin": GOOD, "location": "Denver, CO"}])
+        out = self.tool("list_found_cars")
+        self.assertEqual((out["want_list"]["home"], out["cars"][0]["home"]), ("Boulder, CO", "Boulder, CO"))
 
     def test_forms_from_elsewhere_are_refused(self):
         self.add()

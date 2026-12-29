@@ -41,7 +41,7 @@ TOOLS = [
     ("save_found_cars", "Save up to 50 cars found in ads to the shared database, or update them. Free: it never calls Tesla. Only the VIN is required. "
      "Leave out anything the ad doesn't say, and never guess. The same VIN again updates that car and keeps old prices with their dates.",
      {**S(cars={"type": "array", "items": CAR, "minItems": 1, "maxItems": 50}), "required": ["cars"]}, False),
-    ("list_found_cars", "Cars found in ads, best match first, with how each measures up against the person's want list, its straight-line distance from home, and Tesla's record compared against the ad for any that were looked up. Free.",
+    ("list_found_cars", "Cars found in ads, best match first, with how each measures up against the person's want list (also returned), its straight-line distance from home, and Tesla's record compared against the ad for any that were looked up. Free.",
      S(dismissed=BOOL, not_looked_up={"type": "boolean", "description": "Only cars whose Tesla record hasn't been pulled"}, vin=STR), True),
 ]
 
@@ -164,10 +164,10 @@ class Connector:
         return out
 
     def list_found_cars(self, person, dismissed=False, not_looked_up=False, vin=None):
-        cars = self.svc.found(clean(vin) if vin else None, dismissed is True)
+        cars = self.svc.found(clean(vin) if vin else None, dismissed is True, person)
         if not_looked_up is True:
             cars = [c for c in cars if not c["result"]]
-        return {"count": len(cars), "cars": [{**c, "added": _day(c["added"]), "looked_up": c["looked_up"] and _day(c["looked_up"])} for c in cars[:200]]}
+        return {"count": len(cars), "want_list": self.svc.store.want(person), "cars": [{**c, "added": _day(c["added"]), "looked_up": c["looked_up"] and _day(c["looked_up"])} for c in cars[:200]]}
 
 
 def _day(ts):

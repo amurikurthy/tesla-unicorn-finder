@@ -1,4 +1,4 @@
-"""How a car measures up against the want list in the config file. Tesla's record wins over the ad; unknown stays unknown."""
+"""How a car measures up against one person's want list. Tesla's record wins over the ad; unknown stays unknown."""
 import csv
 import math
 import os
@@ -45,6 +45,16 @@ def _town(text):
         return None
     st = m[2].strip().upper()
     return _towns.get((_key(m[1]), _STATES.get(st, st)))
+
+
+def known_town(text):
+    return _town(text) is not None
+
+
+def state(text):
+    """The two letters for a state's name or letters, or None."""
+    st = str(text or "").strip().upper()
+    return _STATES.get(st, st if st in _STATES.values() else None)
 
 
 def _key(name):
@@ -132,11 +142,10 @@ def match(want, ad, vin, rep):
     if want.get("years"):
         add("year", "Year", "unknown" if not year else "yes" if str(year) in map(str, want["years"]) else "no", str(year or "Unknown"), True)
     t = trim(facts.get("Trim")) or trim(ad.get("trim"))
-    if want.get("trims"):
-        if t and t.startswith("P") and not want.get("performance_cars"):
-            add("trim", "Trim", "no", f"{t}, a performance car", True)
-        else:
-            add("trim", "Trim", "unknown" if not t else "yes" if t in want["trims"] else "no", t or str(facts.get("Trim") or ad.get("trim") or "Not stated"))
+    if t and t.startswith("P") and want.get("performance_cars") is False:
+        add("trim", "Trim", "no", f"{t}, a performance car", True)
+    elif want.get("trims"):  # a P90D counts as a 90D for someone who takes performance cars
+        add("trim", "Trim", "unknown" if not t else "yes" if t in want["trims"] or t.lstrip("P") in want["trims"] else "no", t or str(facts.get("Trim") or ad.get("trim") or "Not stated"))
     price, miles = ad.get("price"), ad.get("miles")
     if want.get("price"):
         top = want.get("price_top_car") or 0
@@ -150,17 +159,17 @@ def match(want, ad, vin, rep):
             add("price", "Price", "maybe", f"${price:,}, only for a low-mileage top trim")
         else:
             add("price", "Price", "no", f"${price:,}, over your limit")
-    if want.get("paint"):
+    if want.get("paint") or want.get("paint_maybe"):
         raw = facts.get("Paint") or ad.get("paint")
         s = shade(raw)
-        add("paint", "Paint", "unknown" if not s else "yes" if s in want["paint"] else "maybe" if s in (want.get("paint_maybe") or []) else "no",
-            (str(raw) if raw else "Not stated") + (", at the right price" if s in (want.get("paint_maybe") or []) else ""))
+        add("paint", "Paint", "unknown" if not s else "yes" if s in (want.get("paint") or []) else "maybe" if s in (want.get("paint_maybe") or []) else "no",
+            (str(raw) if raw else "Not stated") + (", at the right price" if s in (want.get("paint_maybe") or []) and s not in (want.get("paint") or []) else ""))
     if want.get("seats"):
         raw = next((x for x in (facts.get("Interior"), facts.get("Seats"), ad.get("interior")) if shade(x, True)), None) or ad.get("interior")
         s = shade(raw, True)
         add("seats", "Seats", "unknown" if not s else "yes" if s in want["seats"] else "no", str(raw or "Not stated"))
     if want.get("states_out") and state_of(ad.get("location")) in want["states_out"]:
-        add("place", "Location", "no", "Outside the continental US")
+        add("place", "Location", "no", f"In {state_of(ad['location'])}, a state you leave out")
 
     if ad:
         said = str(ad.get("title_status") or "")

@@ -12,6 +12,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pages as P
+import wants
 from mcp import Connector
 from service import Service
 from store import CantStart, Problem, Store, month
@@ -154,7 +155,7 @@ class Web(Base):
             if path == "/api/cars":
                 return self.send(200, {"cars": svc.cars()})
             if path == "/api/found":
-                return self.send(200, {"cars": svc.found(dismissed=q.get("dismissed") == "1")})
+                return self.send(200, {"cars": svc.found(dismissed=q.get("dismissed") == "1", person=who["id"])})
             if path.startswith("/api/cars/"):
                 rep = svc.saved(clean(path[10:]))
                 return self.send(200, rep) if rep else self.send(404, {"error": "This car hasn't been looked up yet."})
@@ -165,15 +166,17 @@ class Web(Base):
         kw = self.extra(notice)
         if path == "/":
             gone = q.get("dismissed") == "1"
-            return self.html(200, P.found(me, svc.found(dismissed=gone), gone, **kw))
+            return self.html(200, P.found(me, svc.found(dismissed=gone, person=who["id"]), gone, svc.store.want_from(who["id"]) == "none", **kw))
         if path == "/cars":
-            return self.html(200, P.looked_up(me, svc.cars(), svc.store.settings()["want"], **kw))
+            return self.html(200, P.looked_up(me, svc.cars(), svc.store.want(who["id"]), **kw))
+        if path == "/preferences":
+            return self.html(200, P.preferences(me, svc.store.want(who["id"]), svc.store.want_from(who["id"]), **kw))
         if path == "/accounts":
             return self.html(200, P.accounts(me, svc.store.accounts(), svc.store.connector(), time.strftime("%B %Y", time.strptime(month(), "%Y-%m")), svc.store.settings()["stop_at_cents"], **kw))
         if path.startswith("/car/"):
             vin = svc.free_vin(path[5:])
-            rep, ad = svc.saved(vin), (svc.found(vin) or [None])[0]
-            return self.html(200, P.car(me, vin, rep, svc.free_facts(vin), ad, svc.check_out(vin, rep), svc.store.settings()["want"], **kw))
+            rep, ad = svc.saved(vin), (svc.found(vin, person=who["id"]) or [None])[0]
+            return self.html(200, P.car(me, vin, rep, svc.free_facts(vin), ad, svc.check_out(vin, rep, who["id"]), svc.store.want(who["id"]), **kw))
         return self.html(404, P.page("Not found", '<div class="empty"><h1>There\'s no page here</h1></div>', me, **kw))
 
     def do_POST(self):
@@ -203,17 +206,24 @@ class Web(Base):
             except (ValueError, AttributeError):
                 return self.send(400, {"error": "That isn't valid JSON."})
         try:
-            f = {k: v[0] for k, v in urllib.parse.parse_qs(raw.decode(), keep_blank_values=True).items()}
-        except UnicodeDecodeError:
-            f = {}
+            many = urllib.parse.parse_qs(raw.decode(), keep_blank_values=True)
+        except (UnicodeDecodeError, ValueError):
+            many = {}
+        f = {k: v[0] for k, v in many.items()}
         if not hmac.compare_digest(f.get("csrf", "").encode(), svc.store.csrf(pid).encode()):
             return self.go("/", "That page was out of date. Try again.", "bad")
-        back = "/accounts" if path.startswith(("/accounts", "/connector")) else "/"
+        back = "/accounts" if path.startswith(("/accounts", "/connector")) else path if path == "/preferences" else "/"
         try:
             if path == "/lookup":
                 back = "/car/" + svc.free_vin(f.get("vin"))
                 _, charged = svc.lookup(pid, f.get("vin"), f.get("account"), f.get("fresh") == "1")
                 return self.go(back, "Pulled from Tesla for $0.10 of credit, and saved for everyone." if charged else "Someone had already looked this car up, so nothing was spent.")
+            if path == "/preferences":
+                want, wrong = wants.read(many, svc.store.want(pid))
+                if wrong:
+                    return self.html(400, P.preferences(self.me(who), want, "typed", **self.extra(("bad", " ".join(wrong) + " Nothing was saved yet."))))
+                svc.store.save_want(pid, want)
+                return self.go("/", "Saved. Cars are ranked by your list now.")
             if path == "/dismiss":
                 svc.store.dismiss(clean(f.get("vin")), f.get("on") == "1")
                 return self.go("/", "Dismissed." if f.get("on") == "1" else "It's back on the list.")

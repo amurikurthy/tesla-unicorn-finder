@@ -127,16 +127,16 @@ class Service:
         ad["not_a_match"] = out
         return vin, self.store.save_found(vin, ad, by, gone), vin_problem(vin)
 
-    def found(self, vin=None, dismissed=False):
+    def found(self, vin=None, dismissed=False, person=None):
         records = {c["vin"]: c for c in self.store.cars()}
-        want = self.store.settings()["want"]
+        want = self.store.want(person)
         return sorted((found_view(f, records.get(f["vin"]), want) for f in self.store.found(vin, dismissed)),
                       key=lambda c: (c["match"]["order"], c["ad"].get("price") or 10**9))
 
-    def check_out(self, vin, rep):
-        """A saved car against the want list, with its ad when there is one."""
+    def check_out(self, vin, rep, person=None):
+        """A saved car against this person's want list, with its ad when there is one."""
         f = self.store.found(vin)
-        return M.match(self.store.settings()["want"], f[0]["ad"] if f else {}, vin, rep)
+        return M.match(self.store.want(person), f[0]["ad"] if f else {}, vin, rep)
 
 
 TEXTS = {"vin_from": 40, "model": 30, "trim": 40, "paint": 60, "interior": 60, "options": 600, "autopilot": 80, "computer": 40, "mcu": 40, "title_status": 60, "accidents": 120, "seller": 80,
