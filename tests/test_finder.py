@@ -18,6 +18,7 @@ import match as M
 import raw
 import report as R
 import store as S
+import tesla as T
 import vin as V
 import wants
 from service import Service
@@ -47,7 +48,8 @@ class Case(unittest.TestCase):
 
     def ready(self):
         sv = self.service()
-        return sv, sv.add_account(ANN, "Main", "ann-client-id", "ann-secret-1"), sv.add_account(BOB, "Bob's", "bob-client-id", "bob-secret-1")
+        sv.add_account(ANN, "Main", "ann-client-id", "ann-secret-1"), sv.add_account(BOB, "Bob's", "bob-client-id", "bob-secret-1")
+        return sv, sv.store.accounts(ANN)[0]["id"], sv.store.accounts(BOB)[0]["id"]
 
 
 class Rules(Case):
@@ -563,6 +565,27 @@ class Site(Case):
         self.assertIn('href="/preferences">Set your preferences', self.ask("GET", "/")[1])
         self.ask("POST", "/preferences", {"csrf": self.csrf(), "models": "Model S"})
         self.assertNotIn("What are you looking for?", self.ask("GET", "/")[1])
+
+    def test_works_with_no_tesla_account(self):
+        self.ask("POST", "/connector", {"csrf": self.csrf(), "do": "on"})
+        self.assertEqual(self.tool("save_found_cars", cars=[{"vin": GOOD, "price": 9000}])["added"], [GOOD])
+        self.assertEqual(self.ask("POST", "/preferences", {"csrf": self.csrf(), "price": "15000"})[0], 303)
+        for path in ("/", "/cars", "/accounts", "/answers", "/preferences", "/car/" + GOOD):
+            self.assertEqual(self.ask("GET", path)[0], 200, path)
+        self.assertEqual((self.fake.specs(), self.tool("list_found_cars")["count"]), (0, 1))
+
+    def test_missing_scope_says_how_to_ask(self):
+        jwt = lambda scopes: "x." + base64.urlsafe_b64encode(json.dumps({"scp": scopes}).encode()).decode().rstrip("=") + ".y"
+        self.assertEqual([T.grants_specs(x) for x in (jwt(["openid"]), jwt(["openid", "vehicle_specs"]), "tok-1", "a.b.c")], [False, True, None, None])
+        svc = self.web.RequestHandlerClass.svc
+        svc.tesla.http = lambda *a, **k: (200, {"access_token": jwt(["openid"]), "expires_in": 60}) if "oauth2" in a[1] else (403, {"error": "forbidden"})
+        self.add()
+        with self.assertRaisesRegex(S.Problem, "Support Inquiry"):
+            svc.lookup(ANN, GOOD, svc.store.accounts(ANN)[0]["id"])
+        self.assertEqual(svc.store.accounts(ANN)[0]["left_cents"], 1000)
+        svc.tesla.http = lambda *a, **k: (400, {"error": "invalid_scope"})
+        with self.assertRaisesRegex(S.Problem, "hasn't given this app Vehicle Specs.*Support Inquiry.*wasn't added"):
+            svc.add_account(ANN, "Second", "second-client", "second-secret")
 
     def test_raw_pages_and_tool(self):
         self.add(), self.add("Bob")

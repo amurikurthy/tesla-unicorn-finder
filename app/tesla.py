@@ -1,4 +1,5 @@
 """Tesla's documented vehicle specs call, with one person's own app credentials."""
+import base64
 import json
 import threading
 import time
@@ -23,6 +24,8 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+ASK = "If Vehicle Specs isn't listed on the app's API and Scopes page, ask Tesla for it through Support Inquiry in its developer dashboard."
+_seen = threading.local()
 _opener = urllib.request.build_opener(_NoRedirect)
 
 
@@ -32,13 +35,30 @@ def http(method, url, headers=None, form=None, timeout=30):
     req = urllib.request.Request(url, data=data, method=method, headers={"User-Agent": AGENT, "Accept": "application/json", **(headers or {})})
     try:
         with _opener.open(req, timeout=timeout) as r:
-            status, raw = r.status, r.read(4 << 20)
+            status, raw, _seen.txid = r.status, r.read(4 << 20), r.headers.get("x-txid")
     except urllib.error.HTTPError as e:
-        status, raw = e.code, e.read(1 << 16)
+        status, raw, _seen.txid = e.code, e.read(1 << 16), e.headers.get("x-txid")
     try:
         return status, json.loads(raw or b"null")
     except ValueError:
         return status, raw[:20000].decode("utf-8", "replace")
+
+
+def _error(body):
+    """An error answer with the id that Tesla's support asks for."""
+    txid, _seen.txid = getattr(_seen, "txid", None), None
+    return {"x-txid": str(txid)[:80], "answer": body} if txid else body
+
+
+def grants_specs(token):
+    """Whether a token carries Vehicle Specs, or None when it doesn't say. Only for a hint, never to refuse a lookup."""
+    try:
+        part = str(token).split(".")[1]
+        scopes = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))).get("scp")
+    except (IndexError, ValueError, AttributeError):
+        return None
+    scopes = scopes.split() if isinstance(scopes, str) else scopes
+    return "vehicle_specs" in scopes if isinstance(scopes, list) else None
 
 
 class Tesla:
@@ -57,9 +77,11 @@ class Tesla:
             note("sign-in", None, f"No answer ({type(e).__name__})")
             raise TeslaError("refused", "Couldn't reach Tesla. Nothing was charged.")
         if st != 200 or not isinstance(js, dict) or not js.get("access_token"):
-            note("sign-in", st, js)
+            note("sign-in", st, _error(js))
+            if "scope" in str(js.get("error") if isinstance(js, dict) else "").lower():
+                raise TeslaError("refused", f"Tesla hasn't given this app Vehicle Specs. {ASK} Nothing was charged.")
             if st in (400, 401, 403):
-                raise TeslaError("refused", "Tesla didn't accept this account's key, or its app doesn't have Vehicle Specs turned on yet. Nothing was charged.")
+                raise TeslaError("refused", f"Tesla didn't accept this account's key, or its app doesn't have Vehicle Specs yet. {ASK} Nothing was charged.")
             raise TeslaError("refused", f"Tesla's sign-in answered with error {st}. Nothing was charged.")
         try:
             life = float(js.get("expires_in") or 0)
@@ -86,7 +108,7 @@ class Tesla:
             except OSError as e:
                 note("lookup", None, f"No answer ({type(e).__name__})")
                 raise TeslaError("unclear", "Tesla didn't answer in time. It may still have counted the lookup, so it's counted here.")
-            note("lookup", st, js)
+            note("lookup", st, js if st == 200 else _error(js))
             if st != 401:
                 break
         if st == 200:
@@ -100,7 +122,7 @@ class Tesla:
             raise TeslaError("none", "Tesla has no record for this VIN. Nothing was charged.")
         text = {401: "Tesla didn't accept this account's key.",
                 402: "Tesla says this account needs billing set up, or has reached its limit.",
-                403: "This account's Tesla app isn't approved for Vehicle Specs yet.",
+                403: f"This account's Tesla app doesn't have Vehicle Specs. {ASK}",
                 412: "This account's Tesla app still needs Tesla's one-time registration.",
                 429: "Tesla says this account has reached a limit."}.get(st)
         if text:

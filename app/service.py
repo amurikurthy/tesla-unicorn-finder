@@ -10,7 +10,7 @@ import raw
 import report as R
 import vin as V
 from store import Problem
-from tesla import Tesla, TeslaError, http
+from tesla import ASK, Tesla, TeslaError, grants_specs, http
 
 DAY = 86400
 
@@ -113,13 +113,15 @@ class Service:
             raise Problem("Paste the client ID and the client secret from your own Tesla app.")
         got = []
         try:
-            self.tesla.token("new", client_id, secret, fresh=True, note=lambda *a: got.append(a))  # a sign-in only, which Tesla doesn't charge for
+            token = self.tesla.token("new", client_id, secret, fresh=True, note=lambda *a: got.append(a))  # a sign-in only, which Tesla doesn't charge for
         except TeslaError as e:
             self._keep(person, name.strip()[:40], None, got, (client_id, secret), str(e))
             raise Problem(str(e) + " The account wasn't added.")
         finally:
             self.tesla.forget("new")
-        return self.store.add_account(person, name.strip(), client_id, secret)
+        self.store.add_account(person, name.strip(), client_id, secret)
+        return "Tesla accepted the key, and the account is added." if grants_specs(token) is not False else \
+            f"The account is added, but Tesla hasn't given its app Vehicle Specs, so lookups won't work yet. {ASK}"
 
     def remove_account(self, person, account_id):
         self.store.remove_account(person, account_id)

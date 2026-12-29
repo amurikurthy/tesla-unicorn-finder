@@ -235,8 +235,8 @@ class Web(Base):
                 svc.store.dismiss(clean(f.get("vin")), f.get("on") == "1")
                 return self.go("/", "Dismissed." if f.get("on") == "1" else "It's back on the list.")
             if path == "/accounts/add":
-                svc.add_account(pid, f.get("name", ""), f.get("client_id", ""), f.get("client_secret", ""))
-                return self.go(back, "Tesla accepted the key, and the account is added.")
+                said = svc.add_account(pid, f.get("name", ""), f.get("client_id", ""), f.get("client_secret", ""))
+                return self.go(back, said, "good" if "won't work" not in said else "bad")
             if path == "/accounts/remove":
                 svc.remove_account(pid, f.get("id"))
                 return self.go(back, "The account is removed, and its key is gone from this site.")
