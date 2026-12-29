@@ -85,6 +85,8 @@ class Base(BaseHTTPRequestHandler):
 
 
 class Web(Base):
+    shown = False   # a form's one line is on this page, so its cookie goes with it
+
     def person(self):
         """Who the login proxy says this is. No name, no entry."""
         user, email, name = (self._text(self.one(h)) for h in ("Remote-User", "Remote-Email", "Remote-Name"))
@@ -107,7 +109,8 @@ class Web(Base):
         return {**who, "accounts": self.svc.store.accounts(who["id"]), "csrf": self.svc.store.csrf(who["id"])}
 
     def html(self, code, page):
-        self.send(code, page, "text/html; charset=utf-8")
+        once, self.shown = self.shown, False
+        self.send(code, page, "text/html; charset=utf-8", {"Set-Cookie": "say=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"} if once else None)
 
     def extra(self, notice=None):
         self.svc.store.settings()
@@ -124,6 +127,7 @@ class Web(Base):
         m = re.search(r"(?:^|;\s*)say=([A-Za-z0-9_\-=]{1,900})", self.headers.get("Cookie") or "")
         try:
             kind, text = json.loads(base64.urlsafe_b64decode(m[1]))
+            self.shown = True
             return ("bad" if kind == "bad" else "good", str(text)) if m else None
         except (ValueError, TypeError):
             return None

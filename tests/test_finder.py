@@ -557,6 +557,17 @@ class Site(Case):
         x = '"><script>alert(1)</script>'
         self.assertNotIn("<script>alert", self.ask("POST", "/preferences", {"csrf": self.csrf(), "home": x, "states_out": x, "price": x[:12]})[1])
 
+    def test_a_message_shows_once(self):
+        r = self.ask("POST", "/preferences", {"csrf": self.csrf(), "price": "18500"})
+        sent = r[2]["Set-Cookie"]
+        st, page, head = self.ask("GET", "/", Cookie=sent.split(";")[0])
+        self.assertIn("Saved. Cars are ranked", page)
+        self.assertRegex(head["Set-Cookie"], "^say=; Path=/; Max-Age=0")
+        self.assertEqual(sent.split("; ")[1], "Path=/")  # the same path, or the browser would keep the old one
+        st, page, head = self.ask("GET", "/accounts", Cookie="say=")
+        self.assertNotIn("Saved. Cars are ranked", page)
+        self.assertIsNone(head["Set-Cookie"])
+
     def test_first_visit_points_to_preferences(self):
         os.remove(self.c + "/config.json")
         with open(self.c + "/config.json", "w") as f:
