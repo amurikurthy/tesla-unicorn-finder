@@ -230,12 +230,15 @@ class Web(Base):
         f = {k: v[0] for k, v in many.items()}
         if not hmac.compare_digest(f.get("csrf", "").encode(), svc.store.csrf(pid).encode()):
             return self.go("/", "That page was out of date. Try again.", "bad")
-        back = "/accounts" if path.startswith(("/accounts", "/connector")) else path if path == "/preferences" else "/"
+        back = "/accounts" if path.startswith(("/accounts", "/connector")) else {"/preferences": path, "/try-options": "/answers"}.get(path, "/")
         try:
             if path == "/lookup":
                 back = "/car/" + svc.free_vin(f.get("vin"))
                 _, charged = svc.lookup(pid, f.get("vin"), f.get("account"), f.get("fresh") == "1")
                 return self.go(back, "Pulled from Tesla for $0.10 of credit, and saved for everyone." if charged else "Someone had already looked this car up, so nothing was spent.")
+            if path == "/try-options":
+                said, ok = svc.try_options(pid, f.get("vin"), f.get("account"))
+                return self.go(back, said, "good" if ok else "bad")
             if path == "/preferences":
                 want, wrong = wants.read(many, svc.store.want(pid))
                 if wrong:
@@ -266,7 +269,7 @@ class Web(Base):
                 svc.store.set_connector(None if do == "off" else pid)
                 return self.go(back, "Claude is off." if do == "off" else "Ready for Claude's next connection.")
         except (Problem, BadVin) as e:
-            return self.go(back if not isinstance(e, BadVin) else "/", str(e), "bad")
+            return self.go(back if not isinstance(e, BadVin) or path == "/try-options" else "/", str(e), "bad")
         return self.send(404, {"error": "not found"})
 
 

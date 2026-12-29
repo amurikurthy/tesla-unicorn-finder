@@ -26,7 +26,7 @@ def clean(body, secrets=(), item=False):
             k = str(k)[:100]
             if k not in FIELDS and SECRET.search(k):
                 v = "[removed: may be a key]"
-            elif k not in FIELDS and (words(k) & PERSON or NAMED.search(k) or k.lower() in PLACE and not item and "code" not in body):
+            elif k not in FIELDS and (words(k) & PERSON or NAMED.search(k) and not (k == "displayName" and "code" in body) or k.lower() in PLACE and not item and "code" not in body):
                 v = "[removed: may be about a person]"
             else:
                 v = clean(v, secrets, k == "equipmentPrice")

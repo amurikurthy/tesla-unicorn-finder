@@ -4,13 +4,14 @@ import sqlite3
 import threading
 from datetime import datetime
 
+import codes as C
 import match as M
 import nhtsa
 import raw
 import report as R
 import vin as V
 from store import Problem, point
-from tesla import ASK, Tesla, TeslaError, http
+from tesla import Tesla, TeslaError, http
 
 DAY = 86400
 KEY_PATH = "/.well-known/appspecific/com.tesla.3p.public-key.pem"     # where Tesla looks for an app's public key
@@ -64,6 +65,27 @@ class Service:
             self.store.save_car(vin, R.tidy(rec), person, name)
             self._keep(person, name, vin, got, (client_id, secret), "Saved.")
             return self.saved(vin), True
+
+    def try_options(self, person, vin, account_id):
+        """A test of Tesla's options call on one car. Tesla gives it no price, so it counts as much as a lookup, refused or not. Nothing is saved as the car's record."""
+        vin = V.decode(vin)["vin"]
+        client_id, secret = self.store.keys(person, account_id)
+        name = next(a["name"] for a in self.store.accounts(person) if a["id"] == account_id)
+        row, got, st = self.store.reserve(person, account_id, vin), [], 0
+        key = account_id + "/options"  # a sign-in of its own, so it never mixes with the one for lookups
+        try:
+            st, js = self.tesla.options(key, client_id, secret, vin, lambda *a: got.append(a))
+        except TeslaError as e:
+            said = str(e)
+        else:
+            said = options_said(st, js)
+        if st == 0 or st and st >= 500:  # Tesla doesn't bill a sign-in or its own failures
+            self.store.refund(row)
+        else:
+            said += " Counted as $0.10."
+        self._keep(person, name, vin, got, (client_id, secret), said)
+        self.tesla.forget(key)
+        return said, st == 200
 
     def _keep(self, person, account, vin, got, secrets, said):
         """Tesla's answers, cleaned and kept for debugging. A problem here never costs anyone a lookup."""
@@ -123,7 +145,7 @@ class Service:
             self.tesla.forget("new")
         self.store.add_account(person, name.strip(), client_id, secret)
         return "Tesla accepted the key, and the account is added." if specs is not False else \
-            f"The account is added, but Tesla hasn't given its app Vehicle Specs, so lookups won't work yet. {ASK}"
+            "The account is added, but Tesla hasn't given its app Vehicle Specs, so lookups won't work."
 
     def register(self, person, account_id, address):
         """Everything Tesla's one-time registration needs, from one button. Safe to press again."""
@@ -216,6 +238,31 @@ class Service:
 
 TEXTS = {"vin_from": 40, "model": 30, "trim": 40, "paint": 60, "interior": 60, "options": 600, "autopilot": 80, "computer": 40, "mcu": 40, "title_status": 60, "accidents": 120, "seller": 80,
          "location": 120, "marketplace": 40, "link": 600, "found": 10, "seen": 10, "note": 800, "why": 500}
+
+
+def option_codes(js):
+    """The codes in an options answer, wherever the list sits. A code marked inactive isn't counted."""
+    js = js.get("response", js) if isinstance(js, dict) else js
+    for v in [js, *(js.values() if isinstance(js, dict) else [])]:
+        if isinstance(v, list):
+            return [C.norm(i.get("code") if isinstance(i, dict) else i) for i in v if not isinstance(i, dict) or i.get("code") and i.get("isActive") is not False]
+    return []
+
+
+def options_said(st, js):
+    if st is None:
+        return "Tesla didn't answer in time."
+    if st == 200:
+        codes = [c for c in option_codes(js) if c]
+        if not codes:
+            return "Tesla answered, but gave no option codes."
+        sc = next((c for c in codes if re.fullmatch(r"SC0\d", c)), None)
+        return f"It works for this car: Tesla gave {len(codes)} option codes, " + (f"and {sc} is the Supercharging one." if sc else "but none is about Supercharging.")
+    if st in (401, 403):
+        return f"Tesla refused (error {st}). This app's access doesn't cover this call for this car."
+    if st == 404:
+        return "Tesla has nothing to show for this car on this call (error 404)."
+    return f"Tesla had a problem (error {st})." if st >= 500 else f"Tesla refused (error {st})."
 
 
 def _text(v, n):

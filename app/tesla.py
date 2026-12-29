@@ -24,7 +24,8 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-ASK = "If Vehicle Specs isn't listed on the app's API and Scopes page, ask Tesla for it through Support Inquiry in its developer dashboard."
+SPECS, OPTIONS = "openid vehicle_specs", "openid vehicle_device_data"
+NEEDS = {SPECS: "Vehicle Specs", OPTIONS: "Vehicle Information"}     # the permission each sign-in asks for, by Tesla's name for it
 _seen = threading.local()
 _opener = urllib.request.build_opener(_NoRedirect)
 
@@ -72,7 +73,7 @@ class Tesla:
     def __init__(self, http=http):
         self.http, self.tokens, self.lock = http, {}, threading.Lock()
 
-    def token(self, key, client_id, secret, fresh=False, note=lambda *a: None, scope="openid vehicle_specs"):
+    def token(self, key, client_id, secret, fresh=False, note=lambda *a: None, scope=SPECS):
         with self.lock:
             tok = self.tokens.get(key)
             if tok and tok[1] > time.time() + 60 and not fresh:
@@ -86,9 +87,9 @@ class Tesla:
         if st != 200 or not isinstance(js, dict) or not js.get("access_token"):
             note("sign-in", st, _error(js))
             if "scope" in str(js.get("error") if isinstance(js, dict) else "").lower():
-                raise TeslaError("scope", f"Tesla hasn't given this app Vehicle Specs. {ASK} Nothing was charged.")
+                raise TeslaError("scope", f"Tesla hasn't given this app {NEEDS.get(scope, 'what it asked for')}. Nothing was charged.")
             if st in (400, 401, 403):
-                raise TeslaError("key", f"Tesla didn't accept this account's key, or its app doesn't have Vehicle Specs yet. {ASK} Nothing was charged.")
+                raise TeslaError("key", f"Tesla didn't accept this account's key, or its app doesn't have {NEEDS.get(scope, 'what it asked for')}. Nothing was charged.")
             raise TeslaError("refused", f"Tesla's sign-in answered with error {st}. Nothing was charged.")
         try:
             life = float(js.get("expires_in") or 0)
@@ -151,6 +152,17 @@ class Tesla:
         with self.lock:
             self.tokens.pop(key, None)
 
+    def options(self, key, client_id, secret, vin, note=lambda *a: None):
+        """Tesla's other documented call about a car's options, asked once. Returns the status and body, whatever they are."""
+        tok = self.token(key, client_id, secret, True, note, OPTIONS)
+        try:
+            st, js = self.http("GET", f"{API_URL}/api/1/dx/vehicles/options?vin={vin}", headers={"Authorization": "Bearer " + tok})
+        except OSError as e:
+            note("options", None, f"No answer ({type(e).__name__})")
+            return None, None
+        note("options", st, js if st == 200 else _error(js))
+        return st, js
+
     def specs(self, key, client_id, secret, vin, note=lambda *a: None):
         """Tesla's record for the VIN. One call at most is ever charged. `note` gets each answer: step, status, body."""
         for attempt in (0, 1):
@@ -176,7 +188,7 @@ class Tesla:
             raise TeslaError("none", "Tesla has no record for this VIN. Nothing was charged.")
         text = {401: "Tesla didn't accept this account's key.",
                 402: "Tesla says this account needs billing set up, or has reached its limit.",
-                403: f"This account's Tesla app doesn't have Vehicle Specs. {ASK}",
+                403: "Tesla hasn't given this account's app Vehicle Specs, which lookups need.",
                 412: "This account's Tesla app still needs Tesla's one-time registration. Press Register with Tesla under Accounts.",
                 429: "Tesla says this account has reached a limit."}.get(st)
         if text:

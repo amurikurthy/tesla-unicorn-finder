@@ -573,6 +573,44 @@ class Site(Case):
         t.specs("k", "id", "secret", GOOD)
         self.assertEqual(len(signins), 2)  # a good sign-in is still kept
 
+    def test_options_call(self):
+        self.add()
+        acc = lambda: self.web.RequestHandlerClass.svc.store.accounts(ANN)[0]
+        left = lambda: acc()["left_cents"]
+        test = lambda vin=GOOD, who="Ann": self.ask("POST", "/try-options", {"csrf": self.csrf(who), "vin": vin, "account": acc()["id"]}, who=who)
+        said = lambda r: json.loads(base64.urlsafe_b64decode(r[2]["Set-Cookie"].split(";")[0][4:]))
+        self.assertIn("Test Tesla&#39;s options call".replace("&#39;", "'"), self.ask("GET", "/answers")[1])
+        for answer, words, cost in (((403, {"error": "Unauthorized missing scopes"}), "refused .error 403.*Counted as", 10), ((404, None), "nothing to show.*Counted as", 10),
+                                    ((503, "down"), "had a problem .error 503..$", 0), ((200, {"response": {}}), "gave no option codes.*Counted as", 10)):
+            before = left()
+            self.fake.options = lambda vin, h: answer
+            r = test()
+            self.assertEqual((r[0], r[2]["Location"], before - left()), (303, "/answers", cost), answer)
+            self.assertRegex(said(r)[1], words)
+        self.fake.options = lambda vin, h: (_ for _ in ()).throw(OSError())
+        before = left()
+        self.assertRegex(said(test())[1], "didn't answer in time.*Counted as")  # it may have been billed
+        self.assertEqual(before - left(), 10)
+        self.fake.options = lambda vin, h: (200, {"codes": [{"code": "$SC01", "displayName": "Free Supercharging", "isActive": False}, {"code": "$SC04", "displayName": "Pay Per Use", "isActive": True},
+                                                            {"code": "$MI01", "displayName": "2015 Build", "ownerName": "must never be stored"}], "echo": h["Authorization"]})
+        kind, text = said(test())
+        self.assertEqual((kind, text), ("good", "It works for this car: Tesla gave 2 option codes, and SC04 is the Supercharging one. Counted as $0.10."))
+        page = self.ask("GET", "/answers")[1]
+        for want in ("Options test: 200", "<details open>", "Pay Per Use"):
+            self.assertIn(want, page)
+        for never in ("must never be stored", "tok-Ann"):
+            self.assertNotIn(never, page)
+        self.assertEqual(self.tool_off_cars(), 0)  # a test never becomes the car's record
+        self.assertRegex(said(test("123"))[1], "17|VIN")
+        n = len(self.fake.calls)
+        self.assertRegex(said(test(who="Bob"))[1], "isn't one of your accounts")
+        self.web.RequestHandlerClass.svc.store.set_used(ANN, acc()["id"], 900)
+        self.assertRegex(said(test())[1], "monthly stop")
+        self.assertEqual(len(self.fake.calls), n)
+
+    def tool_off_cars(self):
+        return len(self.web.RequestHandlerClass.svc.store.cars())
+
     def test_a_message_shows_once(self):
         r = self.ask("POST", "/preferences", {"csrf": self.csrf(), "price": "18500"})
         sent = r[2]["Set-Cookie"]
@@ -607,11 +645,11 @@ class Site(Case):
         svc = self.web.RequestHandlerClass.svc
         svc.tesla.http = lambda *a, **k: (200, {"access_token": jwt(["openid"]), "expires_in": 60}) if "oauth2" in a[1] else (403, {"error": "forbidden"})
         self.add()
-        with self.assertRaisesRegex(S.Problem, "Support Inquiry"):
+        with self.assertRaisesRegex(S.Problem, "hasn't given this account's app Vehicle Specs"):
             svc.lookup(ANN, GOOD, svc.store.accounts(ANN)[0]["id"])
         self.assertEqual(svc.store.accounts(ANN)[0]["left_cents"], 1000)
         svc.tesla.http = lambda *a, **k: (400, {"error": "invalid_scope"}) if "vehicle_specs" in k["form"]["scope"] else (200, {"access_token": "plain", "expires_in": 60})
-        self.assertRegex(svc.add_account(ANN, "Second", "second-client", "second-secret"), "added, but Tesla hasn't given its app Vehicle Specs.*Support Inquiry")
+        self.assertRegex(svc.add_account(ANN, "Second", "second-client", "second-secret"), "added, but Tesla hasn't given its app Vehicle Specs, so lookups won't work")
         with self.assertRaisesRegex(S.Problem, "hasn't given this app Vehicle Specs"):  # a lookup never settles for the plain sign-in
             svc.lookup(ANN, GOOD, svc.store.accounts(ANN)[1]["id"])
         svc.tesla.http = lambda *a, **k: (401, {"error": "invalid_client"})

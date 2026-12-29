@@ -44,7 +44,7 @@ class Fake:
     """Stands in for every outside call. `mode` maps a VIN to an error."""
     def __init__(self):
         self.calls, self.mode, self.bad_ids, self.hold = [], {}, set(), None
-        self.partner = self.hosted = None
+        self.partner = self.hosted = self.options = None
 
     def __call__(self, method, url, headers=None, form=None, timeout=30, js=None):
         self.calls.append((method, url))
@@ -56,6 +56,9 @@ class Fake:
             if form["client_id"] in self.bad_ids:
                 return 401, {"error": "invalid_client"}
             return 200, {"access_token": "tok-" + form["client_id"], "expires_in": 3600}
+        m = re.search(r"/dx/vehicles/options\?vin=([A-Z0-9]{17})$", url)
+        if m:
+            return self.options(m[1], headers)
         m = re.search(r"/vehicles/([A-Z0-9]{17})/specs", url)
         if m:
             if self.hold:

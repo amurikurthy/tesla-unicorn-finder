@@ -33,11 +33,11 @@ You need a server with Docker, a [Pangolin](https://docs.pangolin.net) server on
 ### 1. Your Tesla app
 
 1. Sign in at [developer.tesla.com](https://developer.tesla.com) with your own Tesla account and create an application.
-2. Lookups need the **Vehicle Specs** scope. Tick it if the app's API and Scopes page lists it. It may not be there. Then ask Tesla for `vehicle_specs` through **Support Inquiry** in the developer dashboard, with your client ID and what you'll use it for. Never send the client secret.
+2. Lookups need the **Vehicle Specs** scope. Tick it if the app's API and Scopes page lists it. Many apps don't have it, and then Tesla refuses the lookup and charges nothing. **Tesla's last answers**, under Accounts, can test a second Tesla call on one VIN. That call needs **Vehicle Information** ticked, and Tesla doesn't say whether it works for a car you don't own.
 3. Add a payment method and a billing limit if Tesla asks for them. The $10 monthly credit covers what this site spends.
 4. Tesla asks every new app to register once with a web address that hosts a public key. The site does that for you: see [Register with Tesla](#5-register-with-tesla). An app that's already registered somewhere else can skip it.
 
-You can set up the rest while you wait. Preferences and found cars work with no Tesla account added, and so does Claude's connector. Adding your app under **Accounts** checks for free whether Tesla accepts the key and gives it that scope.
+The rest of the site doesn't need it. Preferences and found cars work with no Tesla account added, and so does Claude's connector. Adding your app under **Accounts** checks for free whether Tesla accepts the key and gives it that scope.
 
 ### 2. The container
 

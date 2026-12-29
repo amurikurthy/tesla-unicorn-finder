@@ -58,18 +58,22 @@ def vin_box(value="", focus=True):
 <p>Opening a VIN is free. Tesla is only asked when you say so.</p></form>"""
 
 
-def picker(me, vin, fresh=False):
-    """The account picker behind every paid lookup."""
-    if not me["accounts"]:
-        return '<p class="hint">To pull Tesla\'s record, first <a href="/accounts">add your own Tesla app</a>.</p>'
+def _accounts(me):
     opts, first = "", True
     for a in me["accounts"]:
         out = a["lookups_left"] < 1
         opts += (f'<label class="pick{" off" if out else ""}"><input type="radio" name="account" value="{e(a["id"])}" required{" disabled" if out else ""}'
                  f'{" checked" if first and not out and len(me["accounts"]) == 1 else ""}><span>{e(a["name"])}</span>'
                  f'<b>{usd(a["left_cents"])} left</b><small>{"stopped for this month" if out else str(a["lookups_left"]) + " lookups before the stop"}</small></label>')
+    return f"<fieldset><legend>Which account pays?</legend>{opts}</fieldset>"
+
+
+def picker(me, vin, fresh=False):
+    """The account picker behind every paid lookup."""
+    if not me["accounts"]:
+        return '<p class="hint">To pull Tesla\'s record, first <a href="/accounts">add your own Tesla app</a>.</p>'
     form = f"""<form method="post" action="/lookup" class="picker"><input type="hidden" name="csrf" value="{e(me['csrf'])}"><input type="hidden" name="vin" value="{e(vin)}">
-{'<input type="hidden" name="fresh" value="1">' if fresh else ''}<fieldset><legend>Which account pays?</legend>{opts}</fieldset><button>{"Pull it again" if fresh else "Look it up"} for $0.10</button></form>"""
+{'<input type="hidden" name="fresh" value="1">' if fresh else ''}{_accounts(me)}<button>{"Pull it again" if fresh else "Look it up"} for $0.10</button></form>"""
     return f'<details class="look"><summary>{"Pull fresh data" if fresh else "Look it up with Tesla"}</summary>{form}</details>'
 
 
@@ -228,7 +232,7 @@ def car(me, vin, rep, free, ad, match, want, odd=None, **kw):
         out += f'<section><h2>Every option code</h2>{eq or "<p>Tesla listed none.</p>"}<p class="hint">Prices are what each cost when the car was new.</p></section>'
     else:
         how, why = _could(d, ad)
-        out += f'<section class="bottom"><h2>Tesla hasn\'t been asked about this car yet</h2><p>{e(how)}</p><p>{e(why)}</p>{picker(me, vin)}</section>'
+        out += f'<section class="bottom"><h2>Tesla hasn\'t been asked about this car yet</h2><p>{e(how)}</p><p>{e(why)}</p>{picker(me, vin)}<p class="act"><a class="button open" href="https://tesla-info.com/car/US-{e(vin)}" target="_blank" rel="noopener noreferrer nofollow">See if tesla-info.com has it, free</a></p><p class="hint">It has some cars, from when Tesla listed them for sale.</p></section>'
         if ad:
             out += f'<section><h2>{icon(FIT[match["level"]])}{e(match["headline"])}</h2>{_call(ad["ad"])}{_checks(match)}</section>'
     if ad:
@@ -283,7 +287,7 @@ def accounts(me, everyone, connector, month, stop, host="", **kw):
     else:
         claude = f'<p>Off. Turning it on lets Claude save found cars, read the lists and look up VINs with your accounts only.</p><form method="post" action="/connector" class="row">{hid}<button name="do" value="on">Let Claude use my accounts</button></form>'
     return page("Accounts", f"""<div class="head"><h1>Accounts</h1></div><section><h2>Yours</h2>{mine or "<p>None yet. Add your own Tesla developer app below.</p>"}
-<p class="hint">Credit is an estimate for {e(month)}. Tesla doesn't share the real balance, so correct it here if the same app is used elsewhere.</p><p><a href="/answers">Tesla's last answers to you</a>, errors included.</p></section>
+<p class="hint">Credit is an estimate for {e(month)}. Tesla doesn't share the real balance, so correct it here if the same app is used elsewhere.</p><p><a href="/answers">Tesla's last answers to you</a>, errors included, and a test of its options call.</p></section>
 <section><h2>Add your Tesla app</h2><form method="post" action="/accounts/add" class="stack" autocomplete="off">{hid}<label>Name <input name="name" maxlength="40" placeholder="Main" required></label>
 <label>Client ID <input name="client_id" maxlength="200" required autocomplete="off" spellcheck="false"></label><label>Client secret <input name="client_secret" type="password" maxlength="400" required autocomplete="new-password"></label>
 <button>Add it</button><p class="hint">Only add an app from your own Tesla account. Tesla's agreement doesn't allow sharing keys. Yours is locked before it's saved, is never shown again, and nobody else here can use it.</p></form></section>
@@ -350,14 +354,22 @@ def raw(me, r, title, **kw):
 <section><h2>Tesla's answer</h2>{_pre(r["body"], "raw")}</section>""", me, "", **kw)
 
 
+def _try(me):
+    if not me["accounts"]:
+        return ""
+    return f"""<section><h2>Test Tesla's options call</h2><p>Tesla has a second call that gives a car's options. Its docs don't say whether it works for a car you don't own, so this asks it about one VIN and shows the answer below. Your Tesla app needs <b>Vehicle Information</b> ticked first.</p>
+<p>Tesla lists no price for this call. Its ordinary data calls cost $0.002 each, even when refused. This site counts $0.10, the most Tesla lists for any one call, so the monthly stop still holds.</p>
+<form method="post" action="/try-options" class="picker"><input type="hidden" name="csrf" value="{e(me["csrf"])}"><label>VIN <input name="vin" maxlength="24" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="17 characters" required></label>{_accounts(me)}<button>Test it on this VIN</button></form></section>"""
+
+
 def answers(me, rows, u, **kw):
-    look = lambda a: "good" if a["status"] == 200 and a["said"] in ("Saved.", "Registered.") else "warn"
-    out = "".join(f"""<article class="car {"good" if look(a) == "good" else "near"}"><div class="top"><div><h2>{icon(look(a))} { {"sign-in": "Sign-in", "register": "Registration"}.get(a["step"], "Lookup") }: {e(a["status"] or "no answer")}</h2>
-<p class="vin">{e(a["vin"] or "About the account, not a car")}</p></div><p class="hint">{datetime.fromtimestamp(a["at"]).strftime("%b %-d, %-I:%M %p")}<br>{e(a["account"])}</p></div><p>{e(a["said"])}</p><details><summary>What Tesla sent</summary>{_pre(a["body"], f"a{n}")}</details></article>""" for n, a in enumerate(rows))
+    look = lambda a: "good" if a["status"] == 200 and a["said"].startswith(("Saved.", "Registered.", "It works")) else "warn"
+    out = "".join(f"""<article class="car {"good" if look(a) == "good" else "near"}"><div class="top"><div><h2>{icon(look(a))} { {"sign-in": "Sign-in", "register": "Registration", "options": "Options test"}.get(a["step"], "Lookup") }: {e(a["status"] or "no answer")}</h2>
+<p class="vin">{e(a["vin"] or "About the account, not a car")}</p></div><p class="hint">{datetime.fromtimestamp(a["at"]).strftime("%b %-d, %-I:%M %p")}<br>{e(a["account"])}</p></div><p>{e(a["said"])}</p><details{" open" if n == 0 and a["step"] == "options" else ""}><summary>What Tesla sent</summary>{_pre(a["body"], f"a{n}")}</details></article>""" for n, a in enumerate(rows))
     odd = ""
     if u["codes"] or u["fields"]:
         odd = f'<section><h2>{icon("unk")} Not recognized so far</h2><p class="hint">Over every saved car. This is what a fix would start from.</p><dl class="facts">' + "".join(
             f'<div><dt>{e(c["code"])}</dt><dd>{e(c["name"] or "Tesla gives no name")}<small>{c["cars"]} car{"" if c["cars"] == 1 else "s"}</small></dd></div>' for c in u["codes"][:100]) + "".join(
             f'<div><dt>Field</dt><dd><code>{e(f["field"])}</code><small>{f["cars"]} car{"" if f["cars"] == 1 else "s"}</small></dd></div>' for f in u["fields"][:100]) + "</dl></section>"
     return page("Tesla's answers", f"""<p class="back"><a href="/accounts">Accounts</a></p><div class="head"><h1>Tesla's last answers</h1></div>
-<p class="hint">The last 100 to your own lookups and accounts, errors included. Only you see these. Keys and tokens are never kept.</p>{odd}{out or '<div class="empty"><h2>Nothing yet</h2><p>The first lookup shows up here.</p></div>'}""", me, "", **kw)
+<p class="hint">The last 100 to your own lookups and accounts, errors included. Only you see these. Keys and tokens are never kept.</p>{_try(me)}{odd}{out or '<div class="empty"><h2>Nothing yet</h2><p>The first lookup shows up here.</p></div>'}""", me, "", **kw)
